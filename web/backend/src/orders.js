@@ -78,7 +78,7 @@ export async function createOrder(data, actor, source, customerId = null) {
       if (data.quoted_total_cents !== undefined) requireValue(Number(data.quoted_total_cents) === priced.total_cents, 'Menu prices changed. Review your cart total before submitting.');
       const [insert] = await db.execute('INSERT INTO tf_orders (request_key,request_hash,tracking_token,customer_id,customer_name,actor,source,total_cents) VALUES (?,?,?,?,?,?,?,?)', [data.request_key, hash, randomUUID(), customerId, name, actor, source, priced.total_cents]);
       for (const item of priced.items) {
-        await db.execute('INSERT INTO tf_order_items (order_id,product_name,size,sugar,ice,quantity,unit_cents,addons) VALUES (?,?,?,?,?,?,?,?)', [insert.insertId, item.product_name, item.size, item.sugar, item.ice, item.quantity, item.unit_cents, JSON.stringify(item.addons)]);
+        await db.execute('INSERT INTO tf_order_items (order_id,variant_id,product_name,size,sugar,ice,quantity,unit_cents,addons) VALUES (?,?,?,?,?,?,?,?,?)', [insert.insertId, item.variant_id, item.product_name, item.size, item.sugar, item.ice, item.quantity, item.unit_cents, JSON.stringify(item.addons)]);
       }
       for (const [ingredientId, quantity] of priced.requirements) {
         await db.execute('INSERT INTO tf_requirements (order_id,ingredient_id,amount_milli) VALUES (?,?,?)', [insert.insertId, ingredientId, quantity]);
@@ -146,6 +146,35 @@ export async function listOrders({ kitchen = false, completed = false, customerI
   else sql += " AND status!='completed'";
   sql += kitchen ? ' ORDER BY paid_at,id LIMIT 100' : ' ORDER BY id DESC LIMIT 100';
   const [rows] = await pool.execute(sql, parameters);
+  return Promise.all(rows.map(row => getOrder(row.id)));
+}
+
+function historyWhere({ search = '', from = '', to = '' } = {}) {
+  let where = "o.status='completed'";
+  const parameters = [];
+  if (search) {
+    const match = `%${search}%`;
+    where += " AND (CONCAT('BB-',LPAD(o.id,5,'0')) LIKE ? OR o.customer_name LIKE ? OR EXISTS (SELECT 1 FROM tf_order_items i WHERE i.order_id=o.id AND i.product_name LIKE ?))";
+    parameters.push(match, match, match);
+  }
+  if (from) { where += ' AND o.created_at>=?'; parameters.push(new Date(`${from}T00:00:00+08:00`)); }
+  if (to) {
+    where += ' AND o.created_at<?';
+    const end = new Date(`${to}T00:00:00+08:00`); end.setUTCDate(end.getUTCDate() + 1); parameters.push(end);
+  }
+  return { where, parameters };
+}
+
+export async function orderHistory({ search = '', from = '', to = '', offset = 0, limit = 12 } = {}) {
+  const { where, parameters } = historyWhere({ search, from, to });
+  const [[count]] = await pool.execute(`SELECT COUNT(*) AS total FROM tf_orders o WHERE ${where}`, parameters);
+  const [rows] = await pool.execute(`SELECT o.id FROM tf_orders o WHERE ${where} ORDER BY o.id DESC LIMIT ? OFFSET ?`, [...parameters, limit, offset]);
+  return { orders: await Promise.all(rows.map(row => getOrder(row.id))), total: Number(count.total) };
+}
+
+export async function exportOrderHistory({ search = '', from = '', to = '' } = {}) {
+  const { where, parameters } = historyWhere({ search, from, to });
+  const [rows] = await pool.execute(`SELECT o.id FROM tf_orders o WHERE ${where} ORDER BY o.id DESC LIMIT 5000`, parameters);
   return Promise.all(rows.map(row => getOrder(row.id)));
 }
 

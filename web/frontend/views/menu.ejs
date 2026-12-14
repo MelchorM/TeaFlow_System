@@ -1,25 +1,27 @@
 <%- include('partials/header', {title}) %>
+<% const menuPopularNames = typeof popularNames === 'undefined' || !Array.isArray(popularNames) ? [] : popularNames; %>
 <section class="hero">
   <div class="hero-copy"><p class="eyebrow">YOUR NEIGHBORHOOD MILK TEA SHOP</p><h1>Your favorite cup.<br>A happier day.</h1><p>Milk tea, creamy shakes, fruity sips, and iced coffee. Pick your flavor and make it yours.</p><a class="button" href="#menu">Find your brew <span aria-hidden="true">↗</span></a><div class="hero-note"><span class="little-dot"></span> Order here. Pick up at BESTBREW.</div></div>
-  <div class="hero-art" aria-hidden="true"><div class="hero-orbit"></div><div class="hero-label">SIP SOMETHING<br>GOOD.</div>
-    <% const featured = products.find(p => p.name === 'Wintermelon' && p.image) || products.find(p => p.image); %>
-    <% if (featured) { %><img src="/<%= featured.image %>" alt="" class="hero-drink"><% } %>
-    <span class="hero-stamp">BREWED FOR<br>GOOD DAYS</span>
+  <div class="hero-art">
+    <img src="/assets/hero-drinks-transparent.png?v=1" alt="BESTBREW milk tea drinks with chocolate splashes" class="hero-composition">
   </div>
 </section>
 <section id="menu" class="menu-section">
 <div class="section-heading"><div><p class="eyebrow">WHAT ARE YOU CRAVING?</p><h2>Meet the menu</h2></div><label class="search-label"><span class="visually-hidden">Search drinks</span><input id="menu-search" type="search" placeholder="Search your favorite flavor…" class="form-control"></label></div>
 <div class="category-tabs" role="group" aria-label="Filter menu">
   <button class="category-tab selected" data-category="all" type="button" aria-pressed="true">All drinks</button>
+  <% if(menuPopularNames.length) { %><button class="category-tab" data-category="popular" type="button" aria-pressed="false">Popular</button><% } %>
+  <% if(user && user.role==='customer' && favoriteIds.length) { %><button class="category-tab" data-category="favorites" type="button" aria-pressed="false">Favorites</button><% } %>
   <% for (const category of [...new Set(products.map(p => p.category))]) { %><button class="category-tab" type="button" data-category="<%= category %>" aria-pressed="false"><%= category %></button><% } %>
 </div>
 <div class="product-grid">
 <% for (const product of products) { const available = product.variants.some(v => v.available); %>
-<article class="product-card" data-category="<%= product.category %>" data-search="<%= (product.name+' '+product.category).toLowerCase() %>">
-  <div class="product-photo"><% if (product.image) { %><img src="/<%= product.image %>" alt="<%= product.name %>" loading="lazy"><% } else { %><span class="photo-placeholder" aria-hidden="true">B</span><% } %><span class="photo-tag"><%= product.category %></span></div>
+<article class="product-card" data-category="<%= product.category %>" data-popular="<%= menuPopularNames.includes(product.name) %>" data-favorite="<%= favoriteIds.includes(product.id) %>" data-search="<%= (product.name+' '+product.category).toLowerCase() %>">
+  <div class="product-photo"><% if (product.image) { %><img src="/<%= product.image %>" alt="<%= product.name %>" loading="lazy"><% } else { %><span class="photo-placeholder" aria-hidden="true">B</span><% } %><span class="photo-tag"><%= product.category %></span><% if(menuPopularNames.includes(product.name)) { %><span class="popular-tag">Popular</span><% } %><span class="availability-tag <%= available?'':'sold-out' %>"><%= available?'Available':'Sold out' %></span>
+  <% if(user && user.role==='customer') { %><form class="favorite-form" method="post" action="/favorites/<%= product.id %>"><input type="hidden" name="_csrf" value="<%= csrf %>"><button class="favorite-toggle <%= favoriteIds.includes(product.id)?'is-favorite':'' %>" type="submit" aria-label="<%= favoriteIds.includes(product.id)?'Remove from':'Add to' %> favorites" title="<%= favoriteIds.includes(product.id)?'Remove from':'Add to' %> favorites"><%= favoriteIds.includes(product.id)?'♥':'♡' %></button></form><% } else if(!user) { %><a class="favorite-toggle" href="/login?returnTo=%2F" aria-label="Sign in to save favorites" title="Sign in to save favorites">♡</a><% } %></div>
   <div class="product-body"><div class="product-heading"><h3><%= product.name %></h3><span class="price"><%= money(Math.min(...product.variants.map(v=>v.price_cents))) %><small>from</small></span></div>
   <% if (!available) { %><p class="unavailable">Temporarily unavailable</p><% } else { %>
-  <details class="customize"><summary>Make it yours <span aria-hidden="true">+</span></summary>
+  <details class="customize"><summary>Size &amp; customize <span aria-hidden="true">+</span></summary>
     <form action="/cart/add" method="post" class="drink-form">
       <input type="hidden" name="_csrf" value="<%= csrf %>">
       <div class="field-pair"><label>Size<select name="variant_id" class="form-select"><% for(const variant of product.variants) { %><option value="<%= variant.id %>" data-price="<%= variant.price_cents %>" <%= !variant.available?'disabled':'' %>><%= variant.size %> · <%= money(variant.price_cents) %></option><% } %></select></label><label>Quantity<input name="quantity" type="number" min="1" max="20" value="1" class="form-control" required></label></div>

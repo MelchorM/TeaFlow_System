@@ -14,6 +14,8 @@ export const config = {
   cashierKey: process.env.CASHIER_DEVICE_KEY || '',
   kitchenKey: process.env.KITCHEN_DEVICE_KEY || '',
   sampleRecipes: process.env.SAMPLE_RECIPES !== 'false',
+  gmailUser: process.env.GMAIL_USER || '',
+  gmailAppPassword: (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, ''),
   mysql: {
     host: process.env.DB_HOST || '127.0.0.1', port: Number(process.env.DB_PORT || 3306),
     user: process.env.DB_USER || 'root', password: process.env.DB_PASSWORD || '',

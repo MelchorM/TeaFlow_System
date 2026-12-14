@@ -1,0 +1,14 @@
+<%- include('partials/header',{title}) %>
+<div class="page-heading"><p class="eyebrow">STAFF WORKSPACE</p><h1>Today at BESTBREW</h1><p>Live service totals for <%= summary.day %> · Philippines time.</p></div>
+<section id="overview-live" data-poll="overview-live" data-poll-interval="30000" aria-live="polite">
+<div class="overview-grid" aria-label="Today's shop summary">
+  <article class="panel overview-stat"><span>Sales today</span><strong><%= money(summary.total_cents) %></strong><small><%= summary.paid_orders %> paid orders</small></article>
+  <article class="panel overview-stat"><span>Drinks sold</span><strong><%= summary.drinks_sold %></strong><small>Across paid orders</small></article>
+  <article class="panel overview-stat"><span>Waiting for payment</span><strong><%= waitingPayment %></strong><small>Review at the cashier</small></article>
+  <article class="panel overview-stat"><span>Kitchen queue</span><strong><%= kitchenQueue %></strong><small>Paid orders not handed over</small></article>
+</div>
+<% if(sampleRecipes) { %><div class="notice warning">Sample recipe amounts are active. Confirm the real recipes and opening stock before using these totals for shop operations.</div><% } %>
+<section class="panel overview-alerts"><div><h2>Stock attention</h2><% if(low.length) { %><p><strong><%= low.length %></strong> ingredient<%= low.length===1?'':'s' %> at or below the low-stock limit: <%= low.map(item=>item.name).join(', ') %>.</p><% } else { %><p>All ingredients are above their low-stock limits.</p><% } %></div><a class="button secondary" href="/staff/inventory">Review inventory</a></section>
+</section><p class="sync-status" role="status">Staff totals update every 30 seconds.</p>
+<section class="overview-actions" aria-label="Staff shortcuts"><a class="panel overview-action" href="/staff/orders"><strong>Open cashier orders</strong><span>Confirm payments and complete handovers →</span></a><a class="panel overview-action" href="/staff/orders?history=1"><strong>Order history</strong><span>Search and export completed orders →</span></a><% if(user.role==='admin') { %><a class="panel overview-action" href="/staff/products"><strong>Manage menu</strong><span>Edit drinks, photos, prices, and recipes →</span></a><% } %></section>
+<%- include('partials/footer') %>

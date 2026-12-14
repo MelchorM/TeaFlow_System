@@ -3,15 +3,60 @@ import session from 'express-session';
 import { MysqlSessionStore } from './session-store.js';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
+import formidable from 'formidable';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { config, root, webRoot, backendRoot } from './config.js';
 import { pool, transaction } from './db.js';
+import { emailDeliveryConfigured, sendEmail } from './email.js';
 import { AppError, amount, id, requireValue } from './errors.js';
 import { equalSecret, passwordHash, regenerate, save, verifyPassword } from './security.js';
 import { catalog } from './catalog.js';
 import { deviceLogin, deviceLogout, optionalDeviceOperator } from './device-auth.js';
-import { confirmPayment, createOrder, dailySummary, deviceOrder, getOrder, listOrders, lowStock, paidEventId, quote, updateStatus, validateLines } from './orders.js';
+import { confirmPayment, createOrder, dailySummary, deviceOrder, exportOrderHistory, getOrder, listOrders, lowStock, orderHistory, paidEventId, quote, updateStatus, validateLines } from './orders.js';
+
+async function saveMenuImage(upload) {
+  requireValue(upload?.filepath, 'Choose a JPG, PNG, or WebP image.');
+  requireValue(upload.size <= 8 * 1024 * 1024, 'Choose an image smaller than 8 MB.', 413);
+  const handle = await fs.open(upload.filepath, 'r');
+  let header;
+  try { header = Buffer.alloc(12); await handle.read(header, 0, header.length, 0); }
+  finally { await handle.close(); }
+  let extension;
+  if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) extension = '.jpg';
+  else if (header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) extension = '.png';
+  else if (header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP') extension = '.webp';
+  requireValue(extension, 'Use a valid JPG, PNG, or WebP image.');
+  const filename = `${randomUUID()}${extension}`;
+  const directory = path.join(root, 'shared/assets/menu');
+  const destination = path.join(directory, filename);
+  await fs.mkdir(directory, { recursive: true });
+  await fs.copyFile(upload.filepath, destination);
+  return { image: `images/menu/${filename}`, destination };
+}
+
+function validHistoryDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : '';
+}
+
+function historyFilters(query = {}) {
+  const search = typeof query.q === 'string' ? query.q.trim().slice(0, 80) : '';
+  const from = validHistoryDate(query.from), to = validHistoryDate(query.to);
+  return { search, from: from && to && from > to ? to : from, to: from && to && from > to ? from : to };
+}
+
+function csvCell(value) { return `"${String(value ?? '').replace(/"/g, '""')}"`; }
+function safeReturnPath(value) {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\') || /[\r\n]/.test(value)) return '';
+  try {
+    const parsed = new URL(value, 'http://bestbrew.local');
+    return parsed.origin === 'http://bestbrew.local' ? `${parsed.pathname}${parsed.search}${parsed.hash}` : '';
+  } catch { return ''; }
+}
 
 export function createApp() {
   requireValue(config.sessionSecret?.length >= 32, 'Run setup to create the session secret.', 500);
@@ -86,6 +131,22 @@ export function createApp() {
       sampleRecipes: config.sampleRecipes, cartCount: (req.session.cart || []).reduce((sum, line) => sum + Number(line.quantity), 0),
     });
     delete req.session.flash;
+    if (req.method === 'POST' && /^\/staff\/products(?:\/\d+\/image)?$/.test(req.path) && req.is('multipart/form-data')) {
+      requireValue(req.user?.role === 'admin', 'You do not have access to this page.', 403);
+      const form = formidable({ uploadDir: os.tmpdir(), maxFiles: 1, maxFileSize: 8 * 1024 * 1024, maxFields: 5,
+        maxFieldsSize: 4096, allowEmptyFiles: false, minFileSize: 1 });
+      try {
+        const [fields, files] = await form.parse(req);
+        req.body = Object.fromEntries(Object.entries(fields).map(([name, values]) => [name, values.at(-1)]));
+        req.productImageUpload = Array.isArray(files.image) ? files.image[0] : files.image;
+        req.uploadedTempFiles = Object.values(files).flat().filter(Boolean);
+        if (req.uploadedTempFiles.length) res.on('finish', () => Promise.all(req.uploadedTempFiles.map(file => fs.unlink(file.filepath).catch(() => {}))));
+      } catch (error) {
+        if (error.filepath) await fs.unlink(error.filepath).catch(() => {});
+        if (error.code === 1009 || error.httpCode === 413) throw new AppError('Choose an image smaller than 8 MB.', 413);
+        throw new AppError('The image could not be read. Choose a JPG, PNG, or WebP image.', 422);
+      }
+    }
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !equalSecret(req.session.csrf, req.body._csrf)) return next(new AppError('Your session has expired. Reload the page and try again.', 419));
     next();
   });
@@ -100,8 +161,76 @@ export function createApp() {
   };
   const flash = (req, message) => { req.session.flash = { type: 'success', message }; };
   const authRate = rateLimit({ windowMs: 60000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false });
-  app.get('/login', (req, res) => res.render('auth', { mode: 'login', title: 'Sign in' }));
-  app.get('/register', (req, res) => res.render('auth', { mode: 'register', title: 'Create an account' }));
+  const recoveryRequestRate = rateLimit({ windowMs: 15 * 60000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false,
+    message: 'Too many recovery requests. Please wait before trying again.' });
+  const recoveryVerifyRate = rateLimit({ windowMs: 15 * 60000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false,
+    message: 'Too many code attempts. Please wait before trying again.' });
+  const recoveryCodeHash = (email, code) => createHmac('sha256', config.sessionSecret).update(`${email}:${code}`).digest('hex');
+  app.get('/login', (req, res) => res.render('auth', { mode: 'login', title: 'Sign in', returnTo: safeReturnPath(req.query.returnTo) }));
+  app.get('/register', (req, res) => res.render('auth', { mode: 'register', title: 'Create an account', returnTo: safeReturnPath(req.query.returnTo) }));
+  app.get('/forgot-password', (req, res) => res.render('forgot-password', { title: 'Forgot password' }));
+  app.post('/forgot-password', recoveryRequestRate, async (req, res) => {
+    requireValue(typeof req.body.email === 'string' && req.body.email.length <= 190
+      && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(req.body.email), 'Enter a valid email.');
+    if (!emailDeliveryConfigured()) throw new AppError('Password recovery email is not configured yet. Please contact BESTBREW staff.', 503);
+    const email = req.body.email.trim().toLowerCase();
+    const [[user]] = await pool.execute('SELECT id FROM tf_users WHERE email=?', [email]);
+    if (user) {
+      const [[recent]] = await pool.execute('SELECT last_sent_at FROM tf_password_resets WHERE email=?', [email]);
+      const canSend = !recent || Date.now() - new Date(recent.last_sent_at).getTime() >= 60000;
+      if (canSend) {
+        const code = randomInt(0, 100000000).toString().padStart(8, '0');
+        await pool.execute(`INSERT INTO tf_password_resets (email,user_id,code_hash,expires_at,attempts,last_sent_at)
+          VALUES (?,?,?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL 10 MINUTE),0,UTC_TIMESTAMP())
+          ON DUPLICATE KEY UPDATE user_id=VALUES(user_id),code_hash=VALUES(code_hash),expires_at=VALUES(expires_at),attempts=0,last_sent_at=VALUES(last_sent_at)`,
+        [email, user.id, recoveryCodeHash(email, code)]);
+        setImmediate(() => sendEmail({ to: email, subject: 'Your BESTBREW password reset code',
+          text: `Your BESTBREW password reset code is ${code}. It expires in 10 minutes. If you did not request this, you can ignore this email.` })
+          .catch(() => console.error('Password recovery email delivery failed.')));
+      }
+    }
+    req.session.flash = { type: 'info', message: 'If an account uses that email, a reset code has been sent. It expires in 10 minutes.' };
+    res.redirect(`/reset-password?email=${encodeURIComponent(email)}`);
+  });
+  app.get('/reset-password', (req, res) => {
+    const email = typeof req.query.email === 'string' && req.query.email.length <= 190 ? req.query.email : '';
+    res.render('reset-password', { title: 'Reset password', email });
+  });
+  app.post('/reset-password', recoveryVerifyRate, async (req, res) => {
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const code = typeof req.body.code === 'string' ? req.body.code.trim() : '';
+    const password = req.body.password;
+    requireValue(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 190, 'Enter a valid email.');
+    requireValue(/^\d{8}$/.test(code), 'Enter the 8-digit code from your email.');
+    requireValue(typeof password === 'string' && password.length >= 8 && password.length <= 128
+      && password === req.body.confirm_password, 'Passwords must match and contain 8 to 128 characters.');
+    const result = await transaction(async connection => {
+      const [rows] = await connection.execute('SELECT user_id,code_hash,expires_at,attempts FROM tf_password_resets WHERE email=? FOR UPDATE', [email]);
+      const reset = rows[0];
+      if (!reset || reset.attempts >= 5 || new Date(reset.expires_at).getTime() <= Date.now()) return false;
+      const expected = Buffer.from(reset.code_hash, 'hex');
+      const supplied = Buffer.from(recoveryCodeHash(email, code), 'hex');
+      if (!timingSafeEqual(expected, supplied)) {
+        await connection.execute('UPDATE tf_password_resets SET attempts=attempts+1 WHERE email=?', [email]);
+        return false;
+      }
+      const nextHash = await passwordHash(password);
+      await connection.execute('UPDATE tf_users SET password_hash=? WHERE id=?', [nextHash, reset.user_id]);
+      await connection.execute('DELETE FROM tf_password_resets WHERE email=?', [email]);
+      await connection.execute(`DELETE FROM tf_sessions WHERE JSON_VALID(data)
+        AND CAST(JSON_UNQUOTE(JSON_EXTRACT(data,'$.userId')) AS UNSIGNED)=?`, [reset.user_id]);
+      return true;
+    });
+    if (!result) {
+      req.session.flash = { type: 'warning', message: 'That code is invalid or expired. Request a new code and try again.' };
+      return res.redirect(`/reset-password?email=${encodeURIComponent(email)}`);
+    }
+    setImmediate(() => sendEmail({ to: email, subject: 'Your BESTBREW password was changed',
+      text: 'Your BESTBREW password was changed. If you did not make this change, contact BESTBREW staff.' })
+      .catch(() => console.error('Password change notification email delivery failed.')));
+    req.session.flash = { type: 'success', message: 'Your password was reset. Please sign in with the new password.' };
+    res.redirect('/login');
+  });
   app.post('/register', authRate, async (req, res) => {
     requireValue(typeof req.body.name === 'string' && req.body.name.trim().length >= 1 && req.body.name.trim().length <= 80, 'Enter your name (up to 80 characters).');
     requireValue(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(req.body.email || '') && req.body.email.length <= 190, 'Enter a valid email.');
@@ -114,7 +243,7 @@ export function createApp() {
     await regenerate(req.session);
     req.session.userId = result.insertId; req.session.cart = cart;
     flash(req, 'Welcome to BESTBREW. Your account is ready.');
-    res.redirect('/');
+    res.redirect(safeReturnPath(req.body.returnTo) || '/');
   });
   app.post('/login', authRate, async (req, res) => {
     requireValue(typeof req.body.email === 'string' && req.body.email.length <= 190 && typeof req.body.password === 'string' && req.body.password.length <= 128, 'Enter your email and password.');
@@ -123,14 +252,35 @@ export function createApp() {
     const cart = req.session.cart || [];
     await regenerate(req.session);
     req.session.userId = user.id; req.session.cart = cart;
-    res.redirect(user.role === 'customer' ? '/' : user.role === 'kitchen' ? '/staff/kitchen' : '/staff/orders');
+    res.redirect(user.role === 'customer' ? safeReturnPath(req.body.returnTo) || '/' : user.role === 'kitchen' ? '/staff/kitchen' : '/staff/orders');
   });
   app.post('/logout', async (req, res) => {
     await new Promise((resolve, reject) => req.session.destroy(error => error ? reject(error) : resolve()));
     res.clearCookie('teaflow.sid'); res.redirect('/');
   });
 
-  app.get('/', async (req, res) => res.render('menu', { ...(await catalog()), title: 'Your everyday favorite' }));
+  app.get('/', async (req, res) => {
+    const data = await catalog();
+    const [sales] = await pool.query(`SELECT i.product_name, SUM(i.quantity) AS quantity
+      FROM tf_order_items i JOIN tf_orders o ON o.id=i.order_id
+      WHERE o.paid_at>=UTC_TIMESTAMP()-INTERVAL 30 DAY
+      GROUP BY i.product_name ORDER BY quantity DESC, i.product_name LIMIT 5`);
+    const popularNames = sales.map(row => row.product_name === 'Strawberrry' ? 'Strawberry' : row.product_name);
+    const [favorites] = req.user?.role === 'customer'
+      ? await pool.execute('SELECT product_id FROM tf_user_favorites WHERE user_id=?', [req.user.id])
+      : [[]];
+    res.render('menu', { ...data, popularNames, favoriteIds: favorites.map(row => Number(row.product_id)), title: 'Your everyday favorite' });
+  });
+  app.post('/favorites/:id', roles('customer'), async (req, res) => {
+    const productId = id(req.params.id);
+    const [[product]] = await pool.execute('SELECT id FROM tf_products WHERE id=? AND active=TRUE AND archived=FALSE', [productId]);
+    requireValue(product, 'Drink not found.', 404);
+    const [[favorite]] = await pool.execute('SELECT product_id FROM tf_user_favorites WHERE user_id=? AND product_id=?', [req.user.id, productId]);
+    if (favorite) await pool.execute('DELETE FROM tf_user_favorites WHERE user_id=? AND product_id=?', [req.user.id, productId]);
+    else await pool.execute('INSERT INTO tf_user_favorites (user_id,product_id) VALUES (?,?)', [req.user.id, productId]);
+    flash(req, favorite ? 'Removed from favorites.' : 'Added to favorites.');
+    res.redirect('/');
+  });
   app.post('/cart/add', async (req, res) => {
     const addons = req.body.addon_ids === undefined ? [] : Array.isArray(req.body.addon_ids) ? req.body.addon_ids : [req.body.addon_ids];
     const line = validateLines([{ ...req.body, addon_ids: addons }])[0];
@@ -145,6 +295,17 @@ export function createApp() {
     requireValue(Number.isInteger(index) && index >= 0, 'Invalid cart item.');
     req.session.cart = (req.session.cart || []).filter((_, position) => position !== index);
     delete req.session.checkoutKey; res.redirect('/cart');
+  });
+  app.post('/cart/:index/quantity', (req, res) => {
+    const index = Number(req.params.index), cart = req.session.cart || [];
+    requireValue(Number.isInteger(index) && index >= 0 && index < cart.length, 'Invalid cart item.');
+    const delta = Number(req.body.delta);
+    requireValue(delta === -1 || delta === 1, 'Choose a valid quantity adjustment.');
+    const quantity = Number(cart[index].quantity) + delta;
+    requireValue(Number.isInteger(quantity) && quantity >= 1 && quantity <= 20, 'Quantity must be between 1 and 20.');
+    cart[index] = { ...cart[index], quantity };
+    req.session.cart = cart; delete req.session.checkoutKey;
+    res.redirect('/cart');
   });
   app.get('/cart', async (req, res) => {
     const items = []; let total = 0, available = true;
@@ -178,15 +339,84 @@ export function createApp() {
   app.get('/orders/:token', login, async (req, res) => {
     const [[row]] = await pool.execute('SELECT id,customer_id FROM tf_orders WHERE tracking_token=?', [req.params.token]);
     requireValue(row && (row.customer_id === req.user.id || ['admin', 'cashier', 'kitchen'].includes(req.user.role)), 'Order not found.', 404);
-    res.set('Cache-Control', 'no-store').render('track', { title: 'Your order', order: await getOrder(row.id) });
+    const order = await getOrder(row.id);
+    let prepEstimate = null;
+    if (['queued', 'preparing'].includes(order.status)) {
+      const [[{ ahead }]] = await pool.execute(`SELECT COUNT(*) AS ahead FROM tf_orders
+        WHERE paid_at IS NOT NULL AND status IN ('queued','preparing') AND (paid_at<? OR (paid_at=? AND id<?))`, [order.paid_at, order.paid_at, order.id]);
+      const position = Number(ahead);
+      prepEstimate = order.status === 'preparing' ? Math.max(3, position * 5) : (position + 1) * 5;
+    }
+    res.set('Cache-Control', 'no-store').render('track', { title: 'Your order', order, prepEstimate });
   });
   app.get('/my-orders', roles('customer'), async (req, res) => {
     const [ids] = await pool.execute('SELECT id FROM tf_orders WHERE customer_id=? ORDER BY id DESC LIMIT 100', [req.user.id]);
     res.render('orders', { title: 'My orders', orders: await Promise.all(ids.map(row => getOrder(row.id))), history: true, customerView: true });
   });
+  app.post('/orders/:id/reorder', roles('customer'), async (req, res) => {
+    const orderId = id(req.params.id);
+    const [[owned]] = await pool.execute('SELECT id FROM tf_orders WHERE id=? AND customer_id=? AND status=\'completed\'', [orderId, req.user.id]);
+    requireValue(owned, 'Completed order not found.', 404);
+    const order = await getOrder(owned.id), repeat = [];
+    for (const item of order.items) {
+      const [variants] = item.variant_id
+        ? await pool.execute(`SELECT v.id,v.price_cents FROM tf_variants v JOIN tf_products p ON p.id=v.product_id
+            WHERE v.id=? AND p.active=TRUE AND p.archived=FALSE`, [item.variant_id])
+        : await pool.execute(`SELECT v.id,v.price_cents FROM tf_variants v JOIN tf_products p ON p.id=v.product_id
+            WHERE p.name=? AND p.active=TRUE AND p.archived=FALSE AND v.size=?`, [item.product_name, item.size]);
+      const addonIds = (Array.isArray(item.addons) ? item.addons : []).map(addon => Number(addon.id));
+      const historicalBasePrice = Number(item.unit_cents) - (Array.isArray(item.addons) ? item.addons.reduce((sum, addon) => sum + Number(addon.price_cents || 0), 0) : 0);
+      const variant = variants.find(candidate => Number(candidate.price_cents) === historicalBasePrice) || (variants.length === 1 ? variants[0] : null);
+      requireValue(variant, `${item.product_name} is no longer available in ${item.size}.`, 409);
+      repeat.push({ variant_id: variant.id, quantity: Number(item.quantity), sugar: Number(item.sugar), ice: item.ice,
+        addon_ids: addonIds });
+    }
+    const cart = [...(req.session.cart || []), ...repeat];
+    requireValue(cart.length <= 30, 'Your cart is full. Check out before reordering.');
+    await quote(cart);
+    req.session.cart = cart; delete req.session.checkoutKey;
+    flash(req, 'Your previous order is back in the cart. Review current prices and availability.');
+    res.redirect('/cart');
+  });
 
-  app.get('/staff', roles('admin', 'cashier', 'kitchen'), (req, res) => res.redirect(req.user.role === 'kitchen' ? '/staff/kitchen' : '/staff/orders'));
-  app.get('/staff/orders', roles('admin', 'cashier'), async (req, res) => res.render('orders', { title: 'Cashier orders', orders: await listOrders({ completed: req.query.history === '1' }), history: req.query.history === '1', customerView: false, low: await lowStock() }));
+  app.get('/staff', roles('admin', 'cashier', 'kitchen'), (req, res) => res.redirect(req.user.role === 'kitchen' ? '/staff/kitchen' : '/staff/overview'));
+  app.get('/staff/overview', roles('admin', 'cashier'), async (req, res) => {
+    const [[counts]] = await pool.query(`SELECT
+      COALESCE(SUM(status='unpaid'),0) AS waiting_payment,
+      COALESCE(SUM(status IN ('queued','preparing','ready')),0) AS kitchen_queue
+      FROM tf_orders WHERE status!='completed'`);
+    res.render('overview', { title: 'Staff overview', summary: await dailySummary(), low: await lowStock(),
+      waitingPayment: Number(counts.waiting_payment), kitchenQueue: Number(counts.kitchen_queue) });
+  });
+  app.get('/staff/orders', roles('admin', 'cashier'), async (req, res) => {
+    const history = req.query.history === '1', filters = history ? historyFilters(req.query) : { search: '', from: '', to: '' };
+    const pageSize = 12;
+    const requestedPage = Number(req.query.page);
+    let orders = [], total = 0, page = 1;
+    if (history) {
+      const firstPage = await orderHistory({ ...filters, offset: 0, limit: pageSize });
+      total = firstPage.total;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? Math.min(requestedPage, totalPages) : 1;
+      orders = page === 1 ? firstPage.orders : (await orderHistory({ ...filters, offset: (page - 1) * pageSize, limit: pageSize })).orders;
+      res.render('orders', { title: 'Cashier orders', orders, history, customerView: false, low: await lowStock(), filters, page, total, totalPages });
+      return;
+    }
+    orders = await listOrders();
+    res.render('orders', { title: 'Cashier orders', orders, history, customerView: false, low: await lowStock(), filters, page, total, totalPages: 1 });
+  });
+  app.get('/staff/orders/export.csv', roles('admin', 'cashier'), async (req, res) => {
+    const orders = await exportOrderHistory(historyFilters(req.query));
+    const dateText = value => value ? new Date(value).toLocaleString('en-PH', { timeZone: 'Asia/Manila' }) : '';
+    const rows = [['Order', 'Customer', 'Channel', 'Created', 'Paid', 'Items', 'Total PHP'], ...orders.map(order => [
+      order.code, order.customer_name, order.source === 'web' ? 'Website' : 'Walk-in', dateText(order.created_at), dateText(order.paid_at),
+      order.items.map(item => `${item.quantity} x ${item.product_name} (${item.size})${item.addons?.length ? ` + ${item.addons.map(addon => addon.name).join(', ')}` : ''}`).join('; '),
+      (order.total_cents / 100).toFixed(2),
+    ])];
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', 'attachment; filename="bestbrew-order-history.csv"');
+    res.send(`\uFEFF${rows.map(row => row.map(csvCell).join(',')).join('\r\n')}`);
+  });
   app.post('/staff/walk-in', roles('admin', 'cashier'), (req, res) => { req.session.walkIn = true; flash(req, 'Walk-in order started. Choose drinks, then check out.'); res.redirect('/'); });
   app.post('/staff/orders/:id/pay', roles('admin', 'cashier'), async (req, res) => {
     await confirmPayment(req.params.id, req.user.id); flash(req, 'Payment confirmed. The order is in the kitchen queue.'); res.redirect('/staff/orders');
@@ -222,10 +452,17 @@ export function createApp() {
   app.post('/staff/products', roles('admin'), async (req, res) => {
     requireValue(req.body.name?.trim().length > 0 && req.body.name.length <= 100 && req.body.category?.trim().length > 0 && req.body.category.length <= 100, 'Enter the product name and category.');
     const small = amount(req.body.small), large = amount(req.body.large);
-    await transaction(async db => {
-      const [result] = await db.execute('INSERT INTO tf_products (name,category,active) VALUES (?,?,FALSE)', [req.body.name.trim(), req.body.category.trim()]);
-      await db.execute("INSERT INTO tf_variants (product_id,size,price_cents) VALUES (?,'Small',?),(?,'Large',?)", [result.insertId, small, result.insertId, large]);
-    });
+    let savedImage;
+    try {
+      if (req.productImageUpload?.filepath) savedImage = await saveMenuImage(req.productImageUpload);
+      await transaction(async db => {
+        const [result] = await db.execute('INSERT INTO tf_products (name,category,image,active) VALUES (?,?,?,FALSE)', [req.body.name.trim(), req.body.category.trim(), savedImage?.image ?? null]);
+        await db.execute("INSERT INTO tf_variants (product_id,size,price_cents) VALUES (?,'Small',?),(?,'Large',?)", [result.insertId, small, result.insertId, large]);
+      });
+    } catch (error) {
+      if (savedImage) await fs.unlink(savedImage.destination).catch(() => {});
+      throw error;
+    }
     flash(req, 'Product added. Configure its recipes, then enable availability.'); res.redirect('/staff/products');
   });
   app.post('/staff/products/:id', roles('admin'), async (req, res) => {
@@ -244,6 +481,18 @@ export function createApp() {
       flash(req, 'Product updated.');
     }
     res.redirect('/staff/products');
+  });
+  app.post('/staff/products/:id/image', roles('admin'), async (req, res) => {
+    const productId = id(req.params.id), upload = req.productImageUpload;
+    const savedImage = await saveMenuImage(upload);
+    try {
+      const [result] = await pool.execute('UPDATE tf_products SET image=? WHERE id=? AND archived=FALSE', [savedImage.image, productId]);
+      requireValue(result.affectedRows === 1, 'Drink not found.', 404);
+    } catch (error) {
+      await fs.unlink(savedImage.destination).catch(() => {});
+      throw error;
+    }
+    flash(req, 'Drink image replaced.'); res.redirect('/staff/products');
   });
   app.post('/staff/addons/:id', roles('admin'), async (req, res) => {
     const price = amount(req.body.price), quantity = amount(req.body.amount, 3);

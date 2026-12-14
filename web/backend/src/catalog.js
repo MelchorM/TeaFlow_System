@@ -9,7 +9,8 @@ export async function catalog() {
   const [ingredients] = await pool.query('SELECT * FROM tf_ingredients ORDER BY name');
   const [recipes] = await pool.query('SELECT r.*,i.name,i.unit FROM tf_recipes r JOIN tf_ingredients i ON i.id=r.ingredient_id ORDER BY r.ingredient_id');
   return {
-    products: products.map(product => ({ ...product, variants: variants.filter(v => v.product_id === product.id).map(v => ({ ...v, available: !!(product.active && v.has_recipe && v.in_stock), recipes: recipes.filter(r => r.variant_id === v.id) })) })),
+    products: products.map(product => ({ ...product, name: product.name === 'Strawberrry' ? 'Strawberry' : product.name,
+      variants: variants.filter(v => v.product_id === product.id).map(v => ({ ...v, available: !!(product.active && v.has_recipe && v.in_stock), recipes: recipes.filter(r => r.variant_id === v.id) })) })),
     addons, ingredients,
   };
 }

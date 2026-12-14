@@ -24,6 +24,8 @@ try {
   for (const statement of schema.split(';').map(s => s.trim()).filter(Boolean)) await db.query(statement);
   const [recipeColumns] = await db.query("SHOW COLUMNS FROM tf_recipes LIKE 'option_basis'");
   if (!recipeColumns.length) await db.query("ALTER TABLE tf_recipes ADD COLUMN option_basis ENUM('fixed','sugar','ice') NOT NULL DEFAULT 'fixed'");
+  const [orderVariantColumns] = await db.query("SHOW COLUMNS FROM tf_order_items LIKE 'variant_id'");
+  if (!orderVariantColumns.length) await db.query('ALTER TABLE tf_order_items ADD COLUMN variant_id INT UNSIGNED NULL AFTER order_id');
   const [seeded] = await db.execute("SELECT value FROM tf_meta WHERE name='catalog_seeded'");
   if (!seeded.length) {
     await db.beginTransaction();
