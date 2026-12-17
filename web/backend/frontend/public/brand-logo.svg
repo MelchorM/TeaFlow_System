@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" role="img" aria-labelledby="title desc">
+  <title id="title">Best Brew</title>
+  <desc id="desc">Two milk tea cups with the words Best Brew and Sip. Drink. Enjoy.</desc>
+  <circle cx="150" cy="150" r="146" fill="#494755"/>
+  <defs><path id="word-arc" d="M35 139a117 117 0 0 1 230 0"/></defs>
+  <text fill="#fff9e9" font-family="Trebuchet MS,Arial,sans-serif" font-size="23" font-weight="700" letter-spacing="5"><textPath href="#word-arc" startOffset="50%" text-anchor="middle">BEST BREW</textPath></text>
+  <g stroke="#17171a" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+    <!-- smaller cup -->
+    <path d="m117 133 6-32 11 2-4 33" fill="#fffaf0"/>
+    <path d="m119 137 47 1-8 72q-2 11-12 11h-20q-10 0-11-11l-5-62q-1-10 9-11Z" fill="#fffaf0"/>
+    <path d="m112 163q14 10 27 3t31-1l-5 44q-1 8-9 8h-21q-8 0-9-8Z" fill="#f3aa6c"/>
+    <path d="M111 151q27 10 54 0" fill="none" stroke-width="2"/>
+    <path d="M112 164q15 8 28 3t29-1" fill="none" stroke-width="2"/>
+    <!-- larger cup -->
+    <path d="m162 117-15-58q-2-8 6-10l7-2q8-2 10 6l17 62" fill="#fffaf0"/>
+    <path d="m159 122 81-4q11 0 11 11l-4 80q-1 14-15 18l-49 10q-17 3-21-12l-17-89q-2-12 14-14Z" fill="#fffaf0"/>
+    <path d="m151 166 98-13-3 56q-1 12-12 15l-51 10q-13 2-16-10Z" fill="#f3aa6c"/>
+    <path d="M152 137q47 10 97-8" fill="none" stroke-width="2.4"/>
+    <path d="M153 166q25 11 50 3t46-16" fill="none" stroke-width="2.4"/>
+    <!-- tapioca pearls -->
+    <g fill="#17171a" stroke="none"><circle cx="129" cy="187" r="3.5"/><circle cx="145" cy="192" r="3.5"/><circle cx="137" cy="202" r="3.7"/><circle cx="153" cy="204" r="3.2"/><circle cx="127" cy="207" r="3.1"/><circle cx="197" cy="194" r="5"/><circle cx="216" cy="190" r="4.5"/><circle cx="235" cy="184" r="4"/><circle cx="184" cy="207" r="4.5"/><circle cx="204" cy="212" r="5"/><circle cx="224" cy="207" r="4.6"/><circle cx="190" cy="226" r="4"/><circle cx="213" cy="229" r="4.2"/><circle cx="233" cy="221" r="3.8"/></g>
+  </g>
+  <circle cx="27" cy="154" r="4" fill="#fff9e9"/><circle cx="273" cy="154" r="4" fill="#fff9e9"/>
+  <text x="150" y="265" fill="#fff9e9" font-family="Trebuchet MS,Arial,sans-serif" font-size="12" letter-spacing="3.2" text-anchor="middle">SIP. DRINK. ENJOY.</text>
+</svg>

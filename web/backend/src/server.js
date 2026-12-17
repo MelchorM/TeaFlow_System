@@ -10,6 +10,7 @@ async function start() {
   for (const statement of schema.split(';').map(value => value.trim()).filter(Boolean)) {
     await pool.query(statement);
   }
+  await import('../scripts/setup.js');
   await pool.query(`CREATE TABLE IF NOT EXISTS tf_password_resets (
     email VARCHAR(190) PRIMARY KEY,
     user_id INT UNSIGNED NOT NULL,

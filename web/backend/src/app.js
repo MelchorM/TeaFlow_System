@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import formidable from 'formidable';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -16,6 +17,15 @@ import { equalSecret, passwordHash, regenerate, save, verifyPassword } from './s
 import { catalog } from './catalog.js';
 import { deviceLogin, deviceLogout, optionalDeviceOperator } from './device-auth.js';
 import { confirmPayment, createOrder, dailySummary, dashboardOperations, deviceOrder, exportOrderHistory, getOrder, inventoryRisks, listOrders, lowStock, orderHistory, paidEventId, quote, salesReport, updateStatus, validateLines } from './orders.js';
+
+const deployedFrontendRoot = path.join(backendRoot, 'frontend');
+const frontendRoot = fsSync.existsSync(path.join(deployedFrontendRoot, 'views'))
+  ? deployedFrontendRoot
+  : path.join(webRoot, 'frontend');
+const deployedSharedRoot = path.join(backendRoot, 'shared');
+const sharedRoot = fsSync.existsSync(deployedSharedRoot)
+  ? deployedSharedRoot
+  : root;
 
 async function saveMenuImage(upload) {
   requireValue(upload?.filepath, 'Choose a JPG, PNG, or WebP image.');
@@ -34,7 +44,7 @@ async function saveMenuImage(upload) {
   else if (header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP') extension = '.webp';
   requireValue(extension, 'Use a valid JPG, PNG, or WebP image.');
   const filename = `${randomUUID()}${extension}`;
-  const directory = path.join(root, 'shared/assets/menu');
+  const directory = path.join(sharedRoot, 'assets/menu');
   const destination = path.join(directory, filename);
   try {
     await fs.mkdir(directory, { recursive: true });
@@ -172,11 +182,11 @@ export function createApp() {
   app.locals.sessionStore = store;
   app.disable('x-powered-by');
   app.set('view engine', 'ejs');
-  app.set('views', path.join(webRoot, 'frontend/views'));
+  app.set('views', path.join(frontendRoot, 'views'));
   app.set('view cache', false);
   app.use(helmet({ contentSecurityPolicy: { directives: { 'upgrade-insecure-requests': null } }, crossOriginEmbedderPolicy: false }));
-  app.use('/assets', express.static(path.join(webRoot, 'frontend/public'), { index: false }));
-  app.use('/images/menu', express.static(path.join(root, 'shared/assets/menu'), { index: false }));
+  app.use('/assets', express.static(path.join(frontendRoot, 'public'), { index: false }));
+  app.use('/images/menu', express.static(path.join(sharedRoot, 'assets/menu'), { index: false }));
   app.get('/vendor/bootstrap.css', (req, res) => res.sendFile(path.join(backendRoot, 'node_modules/bootstrap/dist/css/bootstrap.min.css')));
   app.get('/vendor/bootstrap.js', (req, res) => res.sendFile(path.join(backendRoot, 'node_modules/bootstrap/dist/js/bootstrap.bundle.min.js')));
   app.get('/up', async (req, res) => { await pool.query('SELECT 1'); res.json({ status: 'ok' }); });

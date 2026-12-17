@@ -37,7 +37,17 @@ try {
       const base = await makeIngredient('Drink base (sample)', 100000, 10000);
       const small = await makeIngredient('Small cups', 100000, 10000);
       const large = await makeIngredient('Large cups', 100000, 10000);
-      const products = JSON.parse(await fs.readFile(path.join(root, 'shared/catalog/bestbrew-menu.json'), 'utf8'));
+      const catalogCandidates = [
+        path.join(webRoot, 'shared/catalog/bestbrew-menu.json'),
+        path.join(root, 'shared/catalog/bestbrew-menu.json'),
+      ];
+      let catalogPath = null;
+      for (const candidate of catalogCandidates) {
+        try { await fs.access(candidate); catalogPath = candidate; break; }
+        catch {}
+      }
+      if (!catalogPath) throw new Error('BESTBREW catalog file not found.');
+      const products = JSON.parse(await fs.readFile(catalogPath, 'utf8'));
       for (const product of products) {
         const [result] = await db.execute('INSERT INTO tf_products (reference_id,name,category,image,active) VALUES (?,?,?,?,?)', [product.reference_id, product.name, product.category, product.image, product.active]);
         for (const [size, price, cup] of [['Small', product.small_cents, small], ['Large', product.large_cents, large]]) {

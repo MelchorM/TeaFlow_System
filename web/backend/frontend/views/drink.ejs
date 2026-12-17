@@ -1,0 +1,30 @@
+<%- include('partials/header', {title}) %>
+<div class="drink-detail-page">
+  <a class="back-link" href="/menu">← Back to the menu</a>
+  <div class="drink-detail-layout">
+    <div class="drink-detail-photo">
+      <% if (product.image) { %><img src="/<%= product.image %>" alt="<%= product.name %>"><% } else { %><span class="photo-placeholder" aria-hidden="true">B</span><% } %>
+    </div>
+    <section class="drink-detail-content">
+      <p class="eyebrow"><%= product.category %></p>
+      <h1><%= product.name %></h1>
+      <% if (available) { %>
+      <p class="drink-detail-description">Choose your size, sweetness, ice, and toppings to make this drink yours.</p>
+      <form action="/cart/add" method="post" class="drink-form drink-detail-form">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <label>Size<select name="variant_id" class="form-select"><% for(const variant of product.variants) { %><option value="<%= variant.id %>" data-price="<%= variant.price_cents %>" <%= !variant.available?'disabled':'' %>><%= variant.size %> · <%= money(variant.price_cents) %><%= variant.available?'':' · Sold out' %></option><% } %></select></label>
+        <label>Quantity<input name="quantity" type="number" min="1" max="20" value="1" class="form-control" required></label>
+        <div class="field-pair">
+          <label>Sugar<select name="sugar" class="form-select"><% for(const level of [0,25,50,75,100]) { %><option value="<%= level %>" <%= level===100?'selected':'' %>><%= level %>%</option><% } %></select></label>
+          <label>Ice<select name="ice" class="form-select"><option value="regular">Regular</option><option value="light">Light</option><option value="none">No ice</option></select></label>
+        </div>
+        <% if(addons.length) { %><fieldset class="topping-options"><legend>Add-ons <span>optional</span></legend><% for(const addon of addons) { %><label><input type="checkbox" name="addon_ids" value="<%= addon.id %>" data-price="<%= addon.price_cents %>"><span><%= addon.name %></span><small>+<%= money(addon.price_cents) %></small></label><% } %></fieldset><% } %>
+        <button type="submit" class="button full">Add to cart <span class="drink-total"><%= money(product.variants.find(variant=>variant.available).price_cents) %></span></button>
+      </form>
+      <% } else { %>
+      <p class="unavailable">This drink is temporarily unavailable.</p>
+      <% } %>
+    </section>
+  </div>
+</div>
+<%- include('partials/footer') %>

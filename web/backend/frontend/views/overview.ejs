@@ -1,0 +1,94 @@
+<%- include('partials/header',{title}) %>
+<div class="page-heading"><p class="eyebrow">STAFF WORKSPACE</p><h1>Today at BESTBREW</h1><p>Live service totals for <%= summary.day %> · Philippines time.</p></div>
+<form class="sales-date-filter panel" method="get" action="/staff/overview">
+  <div><label for="report-from">From</label><input id="report-from" type="date" name="from" value="<%= from %>" required></div>
+  <div><label for="report-to">To</label><input id="report-to" type="date" name="to" value="<%= to %>" required></div>
+  <button class="button" type="submit">Apply dates</button>
+  <% if(customRange) { %><a class="button secondary" href="/staff/overview?range=<%= reportRange %>">Clear dates</a><% } %>
+</form>
+<section id="overview-live" data-poll="overview-live" data-poll-interval="30000" aria-live="polite">
+<div class="overview-grid" aria-label="Today's shop summary">
+  <article class="panel overview-stat"><span>Sales today</span><strong><%= money(summary.total_cents) %></strong><small><%= summary.paid_orders %> paid orders</small></article>
+  <article class="panel overview-stat"><span>Drinks sold</span><strong><%= summary.drinks_sold %></strong><small>Across paid orders</small></article>
+  <article class="panel overview-stat"><span>Waiting for payment</span><strong><%= waitingPayment %></strong><small>Review at the cashier</small></article>
+  <article class="panel overview-stat"><span>Kitchen queue</span><strong><%= kitchenQueue %></strong><small>Paid orders not handed over</small></article>
+</div>
+<section class="panel actionable-alerts" aria-labelledby="actionable-alerts-title">
+  <div class="actionable-alerts-heading">
+    <div><p class="eyebrow">NEEDS ATTENTION</p><h2 id="actionable-alerts-title">Actionable alerts</h2></div>
+    <span class="alert-count <%= alerts.length ? 'has-alerts' : '' %>"><%= alerts.length %> <%= alerts.length===1?'alert':'alerts' %></span>
+  </div>
+  <% if(alerts.length) { %>
+    <ul class="actionable-alert-list">
+      <% alerts.forEach(alert => { %>
+        <li class="actionable-alert <%= alert.severity %>">
+          <div class="actionable-alert-copy"><span class="alert-category"><%= alert.category %></span><strong><%= alert.title %></strong><small><%= alert.detail %></small></div>
+          <a class="button secondary" href="<%= alert.href %>"><%= alert.action %></a>
+        </li>
+      <% }); %>
+    </ul>
+  <% } else { %>
+    <p class="actionable-alerts-clear">No overdue orders, stock warnings, or offline terminals need attention right now.</p>
+  <% } %>
+  <p class="actionable-alerts-note">Device alerts are based on successful authenticated queue requests; recent contact does not confirm the terminal display is working.</p>
+</section>
+<section class="panel sales-report" aria-labelledby="sales-report-title">
+  <div class="sales-report-heading">
+    <div><p class="eyebrow">SALES REPORT</p><h2 id="sales-report-title"><%= customRange ? 'Paid sales · custom period' : `Paid sales · last ${reportRange} days` %></h2><p class="muted"><%= report.start_day %> to <%= report.end_day %> · Philippines time</p></div>
+    <nav class="sales-range-tabs" aria-label="Sales report period">
+      <a href="/staff/overview?range=7" <%= !customRange&&reportRange===7?'aria-current="page"':'' %>>7 days</a>
+      <a href="/staff/overview?range=30" <%= !customRange&&reportRange===30?'aria-current="page"':'' %>>30 days</a>
+      <a class="button secondary" href="<%= customRange ? `/staff/overview/export.csv?from=${from}&to=${to}` : `/staff/overview/export.csv?range=${reportRange}` %>">Export CSV</a>
+    </nav>
+  </div>
+  <div class="sales-report-totals" aria-label="Sales report totals">
+    <div><span>Revenue</span><strong><%= money(report.total_cents) %></strong><small class="report-change"><%= report.revenue_change_pct===null?'No prior sales':`${report.revenue_change_pct>0?'+':''}${report.revenue_change_pct}% vs previous` %></small></div>
+    <div><span>Paid orders</span><strong><%= report.paid_orders %></strong><small class="report-change"><%= report.orders_change_pct===null?'No prior orders':`${report.orders_change_pct>0?'+':''}${report.orders_change_pct}% vs previous` %></small></div>
+    <div><span>Drinks sold</span><strong><%= report.drinks_sold %></strong><small class="report-change"><%= report.drinks_change_pct===null?'No prior sales':`${report.drinks_change_pct>0?'+':''}${report.drinks_change_pct}% vs previous` %></small></div>
+  </div>
+  <% const chartMax = Math.max(1, ...report.days.map(day => day.total_cents)); %>
+  <div class="sales-chart-scroll">
+    <div class="sales-chart" style="--sales-days:<%= report.days.length %>" role="list" aria-label="Daily paid sales">
+      <% report.days.forEach(day => { const height = day.total_cents ? Math.max(3, Math.round(day.total_cents / chartMax * 100)) : 0; %>
+        <div class="sales-chart-day" role="listitem" aria-label="<%= `${day.day}: ${money(day.total_cents)}, ${day.paid_orders} paid orders, ${day.drinks_sold} drinks sold` %>">
+          <strong class="sales-chart-value"><%= money(day.total_cents) %></strong>
+          <div class="sales-bar-track"><span class="sales-bar <%= day.total_cents ? '' : 'empty' %>" style="height:<%= height %>%"></span></div>
+          <time datetime="<%= day.day %>"><%= day.label %></time>
+          <small><%= day.paid_orders %> orders · <%= day.drinks_sold %> drinks</small>
+        </div>
+      <% }); %>
+    </div>
+  </div>
+  <% if(!report.paid_orders) { %><p class="muted sales-report-empty">No paid sales in this period yet.</p><% } %>
+  <details class="sales-report-details">
+    <summary>View daily breakdown</summary>
+    <div class="table-responsive"><table class="table"><thead><tr><th>Date</th><th>Revenue</th><th>Paid orders</th><th>Drinks sold</th></tr></thead><tbody>
+      <% report.days.forEach(day => { %><tr><td><%= day.day %></td><td><%= money(day.total_cents) %></td><td><%= day.paid_orders %></td><td><%= day.drinks_sold %></td></tr><% }); %>
+    </tbody></table></div>
+  </details>
+</section>
+<div class="overview-detail-grid">
+  <section class="panel overview-detail" aria-labelledby="channel-title">
+    <p class="eyebrow">SALES MIX</p><h2 id="channel-title">Sales channels</h2>
+    <% report.channels.forEach(channel => { %><div class="overview-detail-row"><div><strong><%= channel.label %></strong><small><%= channel.paid_orders %> paid orders · <%= channel.drinks_sold %> drinks</small></div><strong><%= money(channel.total_cents) %></strong></div><% }); %>
+  </section>
+  <section class="panel overview-detail" aria-labelledby="top-products-title">
+    <p class="eyebrow">BEST SELLERS</p><h2 id="top-products-title">Top drinks</h2>
+    <% if(report.top_products.length) { report.top_products.forEach((product, index) => { %><div class="overview-detail-row"><div><strong><%= index+1 %>. <%= product.product_name %></strong><small><%= product.drinks_sold %> drinks sold</small></div><strong><%= money(product.sales_cents) %></strong></div><% }); } else { %><p class="muted">No paid drink sales in this period.</p><% } %>
+  </section>
+  <section class="panel overview-detail" aria-labelledby="kitchen-performance-title">
+    <p class="eyebrow">KITCHEN PERFORMANCE</p><h2 id="kitchen-performance-title">Payment to ready</h2>
+    <div class="kitchen-performance-stat"><strong><%= operations.average_ready_seconds===null?'—':`${(operations.average_ready_seconds/60).toFixed(1)} min` %></strong><span>Average across <%= operations.ready_orders %> ready orders in this period</span></div>
+    <h3>Orders waiting over 15 minutes</h3>
+    <% if(operations.overdue_orders.length) { %><ul class="overdue-orders"><% operations.overdue_orders.forEach(order => { %><li><strong><%= order.code %></strong><span><%= order.status %> · <%= order.wait_minutes %> min</span></li><% }); %></ul><% } else { %><p class="muted">No queued or preparing orders are overdue.</p><% } %>
+  </section>
+  <section class="panel overview-detail" aria-labelledby="inventory-runway-title">
+    <p class="eyebrow">INVENTORY FORECAST</p><h2 id="inventory-runway-title">Stock runway alerts</h2>
+    <p class="muted">Estimates use order-linked ingredient consumption from the last 30 days.</p>
+    <% if(inventory.length) { %><ul class="inventory-runway"><% inventory.forEach(item => { %><li><div><strong><%= item.name %></strong><small><%= (item.stock_milli/1000).toFixed(3) %> <%= item.unit %> on hand<%= item.below_low?' · below low-stock limit':'' %></small></div><strong><%= item.days_remaining===null?'Unknown':`${item.days_remaining} days` %></strong></li><% }); %></ul><% } else { %><p class="muted">No low-stock or seven-day runway alerts.</p><% } %>
+  </section>
+</div>
+<% if(sampleRecipes) { %><div class="notice warning">Sample recipe amounts are active. Confirm the real recipes and opening stock before using these totals for shop operations.</div><% } %>
+</section><p class="sync-status" role="status">Staff totals update every 30 seconds.</p>
+<section class="overview-actions" aria-label="Staff shortcuts"><a class="panel overview-action" href="/staff/orders"><strong>Open cashier orders</strong><span>Confirm payments and complete handovers →</span></a><a class="panel overview-action" href="/staff/orders?history=1"><strong>Order history</strong><span>Search and export completed orders →</span></a><% if(user.role==='admin') { %><a class="panel overview-action" href="/staff/products"><strong>Manage menu</strong><span>Edit drinks, photos, prices, and recipes →</span></a><% } %></section>
+<%- include('partials/footer') %>
