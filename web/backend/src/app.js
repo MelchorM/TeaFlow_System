@@ -172,6 +172,7 @@ async function deviceStatuses() {
 export function createApp() {
   requireValue(config.sessionSecret?.length >= 32, 'Run setup to create the session secret.', 500);
   const app = express();
+  app.set('trust proxy', 1);
   if (process.env.TRUST_PROXY_HOPS !== undefined) {
     const proxyHops = Number(process.env.TRUST_PROXY_HOPS);
     requireValue(Number.isInteger(proxyHops) && proxyHops >= 0, 'TRUST_PROXY_HOPS must be a non-negative integer.', 500);
@@ -257,8 +258,9 @@ export function createApp() {
     res.json(deviceOrder(order));
   });
 
-  app.use(session({ name: 'teaflow.sid', secret: config.sessionSecret, store, resave: false, saveUninitialized: false,
-    cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 8 * 3600 * 1000 } }));
+  app.use(session({ name: 'teaflow.sid', secret: config.sessionSecret, store, resave: false, saveUninitialized: true,
+    proxy: true,
+    cookie: { httpOnly: true, sameSite: 'lax', secure: 'auto', maxAge: 8 * 3600 * 1000 } }));
   app.use(async (req, res, next) => {
     if (req.session.userId) {
       const [[user]] = await pool.execute('SELECT id,name,email,role FROM tf_users WHERE id=?', [req.session.userId]);
