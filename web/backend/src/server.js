@@ -1,10 +1,15 @@
 import { createApp } from './app.js';
-import { config } from './config.js';
+import { backendRoot, config } from './config.js';
 import { pool } from './db.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
 async function start() {
   await pool.query('SELECT 1');
-  await import('../scripts/setup.js');
+  const schema = await fs.readFile(path.join(backendRoot, 'src/schema.sql'), 'utf8');
+  for (const statement of schema.split(';').map(value => value.trim()).filter(Boolean)) {
+    await pool.query(statement);
+  }
   await pool.query(`CREATE TABLE IF NOT EXISTS tf_password_resets (
     email VARCHAR(190) PRIMARY KEY,
     user_id INT UNSIGNED NOT NULL,
