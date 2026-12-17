@@ -1,0 +1,18 @@
+<%- include('partials/header', {title}) %>
+<div class="page-heading"><p class="eyebrow">THANK YOU FOR COMING BACK</p><h1>Loyalty rewards</h1><p>Earn points on account orders and redeem them for a free small drink.</p></div>
+<section class="panel loyalty-balance">
+  <p class="eyebrow">AVAILABLE POINTS</p>
+  <strong><%= loyalty.available %></strong>
+  <% if(loyalty.reserved) { %><p><%= loyalty.reserved %> points reserved on unpaid orders.</p><% } %>
+  <p>Earn 1 point for every ₱10 paid on your signed-in account orders. Get one free small drink for <%= rewardPoints %> points.</p>
+  <% const remaining= Math.max(0,rewardPoints-loyalty.available); %>
+  <% if(remaining) { %><p><%= remaining %> more point<%= remaining===1?'':'s' %> until your next free small drink.</p><% } else { %><p>Your free small drink reward is ready to use at checkout.</p><% } %>
+  <a class="button" href="/menu">Order a drink</a>
+</section>
+<section class="loyalty-history">
+  <h2>Points activity</h2>
+  <% if(!entries.length) { %><div class="empty-state"><h3>No points yet</h3><p>Points are added after your account order is paid.</p></div><% } else { %>
+  <div class="order-grid"><% for(const entry of entries) { %><article class="panel loyalty-entry"><div><strong><%= entry.entry_type==='earned'?'Points earned':'Reward redeemed' %></strong><p class="muted">Order BB-<%= String(entry.order_id).padStart(5,'0') %> · <%= when(entry.created_at) %></p></div><strong class="<%= entry.points_delta>0?'points-earned':'points-used' %>"><%= entry.points_delta>0?'+':'' %><%= entry.points_delta %> pts</strong></article><% } %></div>
+  <% } %>
+</section>
+<%- include('partials/footer') %>

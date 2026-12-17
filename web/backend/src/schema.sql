@@ -70,10 +70,22 @@ CREATE TABLE IF NOT EXISTS tf_orders (
  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, request_key CHAR(36) NOT NULL UNIQUE, request_hash CHAR(64) NOT NULL,
  tracking_token CHAR(36) NOT NULL UNIQUE, customer_id INT UNSIGNED NULL, customer_name VARCHAR(80) NOT NULL,
  actor VARCHAR(100) NOT NULL, source ENUM('web','cashier') NOT NULL,
- status ENUM('unpaid','queued','preparing','ready','completed') NOT NULL DEFAULT 'unpaid',
- total_cents INT UNSIGNED NOT NULL, paid_by INT UNSIGNED NULL, paid_at DATETIME NULL,
+ status ENUM('unpaid','queued','preparing','ready','completed','cancelled') NOT NULL DEFAULT 'unpaid',
+ total_cents INT UNSIGNED NOT NULL, loyalty_points_used INT UNSIGNED NOT NULL DEFAULT 0, paid_by INT UNSIGNED NULL, paid_at DATETIME NULL,
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY(customer_id) REFERENCES tf_users(id), FOREIGN KEY(paid_by) REFERENCES tf_users(id), INDEX(status)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS tf_loyalty_ledger (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ user_id INT UNSIGNED NOT NULL,
+ order_id INT UNSIGNED NOT NULL,
+ points_delta INT NOT NULL,
+ entry_type ENUM('earned','redeemed') NOT NULL,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY(order_id,entry_type),
+ INDEX(user_id,created_at),
+ FOREIGN KEY(user_id) REFERENCES tf_users(id) ON DELETE CASCADE,
+ FOREIGN KEY(order_id) REFERENCES tf_orders(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS tf_order_items (
  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_id INT UNSIGNED NOT NULL, variant_id INT UNSIGNED NULL, product_name VARCHAR(100) NOT NULL,

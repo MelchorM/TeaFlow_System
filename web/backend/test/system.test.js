@@ -21,11 +21,12 @@ const { pool } = await import('../src/db.js');
 const { config } = await import('../src/config.js');
 const { createApp } = await import('../src/app.js');
 const { passwordHash, verifyPassword } = await import('../src/security.js');
-const { createOrder, confirmPayment, dailySummary, dashboardOperations, inventoryRisks, salesReport, updateStatus } = await import('../src/orders.js');
+const { createOrder, confirmPayment, dailySummary, dashboardOperations, inventoryRisks, loyaltyRewardPoints, loyaltySummary, salesReport, updateStatus } = await import('../src/orders.js');
 const app = createApp();
 const agents = {};
 let variant, secondVariant, ingredientId, addon;
 let deviceToken;
+let loyaltyLoginAddress = 1;
 async function terminalLogin(role = 'cashier', password = 'testing-password-123') {
   return request(app).post('/api/iot/auth/login').set('X-Device-Key', config.cashierKey)
     .send({ email: `${role}@tests.local`, password });
@@ -39,6 +40,17 @@ function csrf(response) {
 async function post(agent, url, data, page = '/') {
   const token = csrf(await agent.get(page));
   return agent.post(url).type('form').send({ ...data, _csrf: token });
+}
+async function newCustomer() {
+  const email = `loyalty-${randomUUID()}@tests.local`, password = 'testing-password-123';
+  const [created] = await pool.execute('INSERT INTO tf_users (name,email,password_hash,role) VALUES (?,?,?,?)',
+    ['Loyalty Test Customer', email, await passwordHash(password), 'customer']);
+  const agent = request.agent(app);
+  const page = await agent.get('/login');
+  const login = await agent.post('/login').set('X-Forwarded-For', `198.51.100.${loyaltyLoginAddress++}`)
+    .type('form').send({ email, password, _csrf: csrf(page) });
+  assert.equal(login.status, 302);
+  return { id: created.insertId, agent };
 }
 function orderData(quantity = 1) {
   return { customer_name: 'Test Customer', request_key: randomUUID(), lines: [{ variant_id: variant, quantity, sugar: 50, ice: 'light', addon_ids: [] }] };
@@ -352,6 +364,75 @@ test('customer cart, checkout, private tracking and history form one complete fl
   const [[count]] = await pool.execute('SELECT COUNT(*) AS count FROM tf_orders WHERE request_key=?', [key]); assert.equal(count.count, 1);
   assert.equal((await agents.customer.get('/my-orders')).status, 200);
   assert.equal((await request(app).get(checkout.headers.location)).status, 302);
+});
+
+test('loyalty points are earned once after a signed-in customer order is paid', async () => {
+  const customer = await newCustomer();
+  const order = await createOrder(orderData(2), `loyalty:${randomUUID()}`, 'web', customer.id);
+  assert.equal((await loyaltySummary(customer.id)).balance, 0);
+  await confirmPayment(order.id);
+  const earned = Math.floor(order.total_cents / 1000);
+  assert.ok(earned > 0);
+  assert.deepEqual(await loyaltySummary(customer.id), { balance: earned, reserved: 0, available: earned });
+  await confirmPayment(order.id);
+  const [[entry]] = await pool.execute("SELECT COUNT(*) AS count FROM tf_loyalty_ledger WHERE order_id=? AND entry_type='earned'", [order.id]);
+  assert.equal(entry.count, 1);
+  assert.equal((await customer.agent.get('/account/rewards')).status, 200);
+  assert.equal((await agents.admin.get('/account/rewards')).status, 403);
+});
+
+test('customers cannot redeem loyalty points before earning enough', async () => {
+  const customer = await newCustomer();
+  await assert.rejects(
+    createOrder({ ...orderData(), redeem_points: '100', reward_item_index: '0' }, `loyalty-insufficient:${randomUUID()}`, 'web', customer.id),
+    error => error.status === 409,
+  );
+});
+
+test('customer reward redemption reserves 100 points, grants a free small drink, and cancellation releases reservation', async () => {
+  const customer = await newCustomer();
+  const anchor = await createOrder(orderData(), `loyalty-anchor:${randomUUID()}`, 'cashier');
+  await confirmPayment(anchor.id);
+  await pool.execute("INSERT INTO tf_loyalty_ledger (user_id,order_id,points_delta,entry_type) VALUES (?,?,100,'earned')", [customer.id, anchor.id]);
+  assert.equal((await loyaltySummary(customer.id)).available, loyaltyRewardPoints);
+
+  await post(customer.agent, '/cart/add', { variant_id: variant, quantity: 1, sugar: 50, ice: 'light', addon_ids: [] }, '/menu');
+  let page = await customer.agent.get('/cart');
+  assert.match(page.text, /Redeem 100 points for one free small drink/);
+  let key = page.text.match(/name="request_key" value="([^"]+)"/)[1];
+  let total = page.text.match(/name="quoted_total_cents" value="(\d+)"/)[1];
+  let checkout = await customer.agent.post('/checkout').type('form').send({
+    _csrf: csrf(page), request_key: key, quoted_total_cents: total, customer_name: 'Loyalty Test',
+    redeem_points: '100', reward_item_index: '0',
+  });
+  assert.equal(checkout.status, 302);
+  let [[reservedOrder]] = await pool.execute('SELECT id,loyalty_points_used,total_cents FROM tf_orders WHERE tracking_token=?', [checkout.headers.location.split('/').at(-1)]);
+  assert.equal(reservedOrder.loyalty_points_used, loyaltyRewardPoints);
+  assert.equal((await loyaltySummary(customer.id)).available, 0);
+  let [[rewardItem]] = await pool.execute('SELECT quantity,unit_cents,size FROM tf_order_items WHERE order_id=? AND unit_cents=0', [reservedOrder.id]);
+  assert.deepEqual({ quantity: rewardItem.quantity, unit_cents: rewardItem.unit_cents, size: rewardItem.size }, { quantity: 1, unit_cents: 0, size: 'Small' });
+
+  const cancelled = await post(customer.agent, `/orders/${reservedOrder.id}/cancel`, {}, '/my-orders');
+  assert.equal(cancelled.status, 302);
+  assert.equal((await loyaltySummary(customer.id)).available, loyaltyRewardPoints);
+  const [[cancelledOrder]] = await pool.execute('SELECT status FROM tf_orders WHERE id=?', [reservedOrder.id]);
+  assert.equal(cancelledOrder.status, 'cancelled');
+
+  await post(customer.agent, '/cart/add', { variant_id: variant, quantity: 1, sugar: 50, ice: 'light', addon_ids: [] }, '/menu');
+  page = await customer.agent.get('/cart');
+  key = page.text.match(/name="request_key" value="([^"]+)"/)[1];
+  total = page.text.match(/name="quoted_total_cents" value="(\d+)"/)[1];
+  checkout = await customer.agent.post('/checkout').type('form').send({
+    _csrf: csrf(page), request_key: key, quoted_total_cents: total, customer_name: 'Loyalty Test',
+    redeem_points: '100', reward_item_index: '0',
+  });
+  assert.equal(checkout.status, 302);
+  const [[paidOrder]] = await pool.execute('SELECT id,total_cents FROM tf_orders WHERE tracking_token=?', [checkout.headers.location.split('/').at(-1)]);
+  await confirmPayment(paidOrder.id);
+  const earnedOnPaidOrder = Math.floor(paidOrder.total_cents / 1000);
+  assert.equal((await loyaltySummary(customer.id)).balance, earnedOnPaidOrder);
+  const [[pointRows]] = await pool.execute('SELECT COUNT(*) AS count FROM tf_loyalty_ledger WHERE order_id=?', [paidOrder.id]);
+  assert.equal(pointRows.count, 2);
 });
 
 test('server pricing ignores supplied item totals and records toppings', async () => {

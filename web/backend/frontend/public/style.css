@@ -380,6 +380,25 @@ body:has(.auth-layout form[action="/login"]) > .footer { flex: 0 0 auto; padding
 .checkout-panel h2 { font-size: 27px; }
 .total-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 13px 0; margin-bottom: 10px; border-top: 1px solid var(--line); font-size: 13px; }
 .total-row strong { font-size: 19px; }
+.loyalty-cart-summary, .loyalty-redemption, .loyalty-balance { padding: 16px; margin: 16px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--cream); }
+.loyalty-cart-summary { display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; font-size: 12px; }
+.loyalty-cart-summary p { grid-column: 1 / -1; margin: 0; }
+.loyalty-cart-summary a { color: var(--green); font-weight: 700; }
+.loyalty-redemption { min-width: 0; }
+.loyalty-redemption legend { padding: 0 6px; font-size: 13px; font-weight: 750; }
+.loyalty-check { display: flex; align-items: flex-start; gap: 9px; font-weight: 700; }
+.loyalty-check input { flex: 0 0 auto; margin-top: 3px; accent-color: var(--green); }
+.loyalty-redemption label:not(.loyalty-check) { display: block; margin-top: 12px; font-size: 12px; }
+.loyalty-redemption .muted { margin: 10px 0 0; font-size: 11px; }
+.loyalty-balance { padding: 26px; }
+.loyalty-balance > strong { display: block; color: var(--green); font-size: 54px; line-height: 1; }
+.loyalty-balance p { max-width: 650px; color: var(--muted); font-size: 13px; }
+.loyalty-history { margin: 32px 0 55px; }
+.loyalty-history h2 { font-size: 22px; }
+.loyalty-entry { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.loyalty-entry p { margin: 5px 0 0; font-size: 11px; }
+.points-earned { color: var(--green); }
+.points-used { color: #8a4c34; }
 .back-link { display: inline-block; margin-top: 22px; color: var(--green); font-size: 12px; text-decoration: underline; }
 .empty-state { grid-column: 1 / -1; width: 100%; max-width: 900px; margin: 0 auto; padding: 52px 24px; text-align: center; }
 .empty-state h2 { font-size: 29px; }

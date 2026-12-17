@@ -16,7 +16,7 @@ import { AppError, amount, id, requireValue } from './errors.js';
 import { equalSecret, passwordHash, regenerate, save, verifyPassword } from './security.js';
 import { catalog } from './catalog.js';
 import { deviceLogin, deviceLogout, optionalDeviceOperator } from './device-auth.js';
-import { confirmPayment, createOrder, dailySummary, dashboardOperations, deviceOrder, exportOrderHistory, getOrder, inventoryRisks, listOrders, lowStock, orderHistory, paidEventId, quote, salesReport, updateStatus, validateLines } from './orders.js';
+import { cancelUnpaidOrder, confirmPayment, createOrder, dailySummary, dashboardOperations, deviceOrder, exportOrderHistory, getOrder, inventoryRisks, listOrders, loyaltyRewardPoints, loyaltySummary, lowStock, orderHistory, paidEventId, quote, salesReport, updateStatus, validateLines } from './orders.js';
 
 const deployedFrontendRoot = path.join(backendRoot, 'frontend');
 const frontendRoot = fsSync.existsSync(path.join(deployedFrontendRoot, 'views'))
@@ -508,8 +508,11 @@ export function createApp() {
         available = false; items.push({ ...line, product_name: 'Unavailable item', size: '', addons: [], unit_cents: 0, error: error.message });
       }
     }
+    const loyalty = req.user?.role === 'customer' ? await loyaltySummary(req.user.id) : null;
+    const rewardCandidates = items.flatMap((item, index) => !item.error && item.size === 'Small'
+      ? [{ index, product_name: item.product_name, quantity: item.quantity }] : []);
     req.session.checkoutKey ||= randomUUID();
-    res.render('cart', { title: 'Your cart', items, total, available, requestKey: req.session.checkoutKey });
+    res.render('cart', { title: 'Your cart', items, total, available, loyalty, rewardCandidates, rewardPoints: loyaltyRewardPoints, requestKey: req.session.checkoutKey });
   });
   app.post('/checkout', login, async (req, res) => {
     requireValue(['customer', 'admin', 'cashier'].includes(req.user.role), 'This account cannot place orders.', 403);
@@ -521,7 +524,8 @@ export function createApp() {
     requireValue(req.session.checkoutKey && equalSecret(req.session.checkoutKey, req.body.request_key), 'Your checkout has expired. Reload the cart.', 419);
     requireValue(/^\d+$/.test(String(req.body.quoted_total_cents)), 'Review your cart total.');
     const source = req.session.walkIn && ['admin', 'cashier'].includes(req.user.role) ? 'cashier' : 'web';
-    const order = await createOrder({ ...req.body, lines: req.session.cart || [] }, `user:${req.user.id}`, source, source === 'web' ? req.user.id : null);
+    const customerId = source === 'web' && req.user.role === 'customer' ? req.user.id : null;
+    const order = await createOrder({ ...req.body, lines: req.session.cart || [] }, `user:${req.user.id}`, source, customerId);
     req.session.lastCheckout = { key: req.body.request_key, token: order.tracking_token, name: req.body.customer_name.trim(), userId: req.user.id };
     req.session.cart = []; delete req.session.checkoutKey; delete req.session.walkIn;
     await save(req.session);
@@ -543,6 +547,18 @@ export function createApp() {
   app.get('/my-orders', roles('customer'), async (req, res) => {
     const [ids] = await pool.execute('SELECT id FROM tf_orders WHERE customer_id=? ORDER BY id DESC LIMIT 100', [req.user.id]);
     res.render('orders', { title: 'My orders', orders: await Promise.all(ids.map(row => getOrder(row.id))), history: true, customerView: true });
+  });
+  app.post('/orders/:id/cancel', roles('customer'), async (req, res) => {
+    await cancelUnpaidOrder(req.params.id, req.user.id);
+    flash(req, 'Your unpaid order was cancelled. Any reserved loyalty points are available again.');
+    res.redirect('/my-orders');
+  });
+  app.get('/account/rewards', roles('customer'), async (req, res) => {
+    const loyalty = await loyaltySummary(req.user.id);
+    const [entries] = await pool.execute(`SELECT l.points_delta,l.entry_type,l.created_at,o.id AS order_id
+      FROM tf_loyalty_ledger l JOIN tf_orders o ON o.id=l.order_id
+      WHERE l.user_id=? ORDER BY l.id DESC LIMIT 100`, [req.user.id]);
+    res.set('Cache-Control', 'no-store').render('rewards', { title: 'Loyalty rewards', loyalty, entries, rewardPoints: loyaltyRewardPoints });
   });
   app.post('/orders/:id/reorder', roles('customer'), async (req, res) => {
     const orderId = id(req.params.id);

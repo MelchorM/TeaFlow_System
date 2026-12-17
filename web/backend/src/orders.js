@@ -5,6 +5,19 @@ import { AppError, id, requireValue } from './errors.js';
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const orderCode = value => `BB-${String(value).padStart(5, '0')}`;
 export const json = value => typeof value === 'string' ? JSON.parse(value) : value;
+export const loyaltyRewardPoints = 100;
+export const loyaltyPointsPerTenPesos = 1;
+
+export async function loyaltySummary(userId, db = pool) {
+  const [[row]] = await db.execute(`SELECT
+    COALESCE((SELECT SUM(points_delta) FROM tf_loyalty_ledger WHERE user_id=?),0) AS balance,
+    COALESCE((SELECT SUM(loyalty_points_used) FROM tf_orders WHERE customer_id=? AND status='unpaid'),0) AS reserved`,
+  [userId, userId]);
+  const balance = Number(row.balance), reserved = Number(row.reserved);
+  requireValue(Number.isSafeInteger(balance) && balance >= 0 && Number.isSafeInteger(reserved) && reserved >= 0,
+    'Loyalty points are outside the supported range.', 500);
+  return { balance, reserved, available: Math.max(0, balance - reserved) };
+}
 
 export function validateLines(input) {
   requireValue(Array.isArray(input) && input.length > 0 && input.length <= 30, 'Choose between 1 and 30 cart items.');
@@ -44,7 +57,7 @@ export async function quote(input, db = pool) {
       const used = Math.round(recipe.amount_milli * percent / 100) * line.quantity;
       if (used) requirements.set(recipe.ingredient_id, (requirements.get(recipe.ingredient_id) || 0) + used);
     }
-    items.push({ ...line, product_name: variant.name, size: variant.size, unit_cents: unit, addons });
+    items.push({ ...line, product_name: variant.name, size: variant.size, base_cents: variant.price_cents, unit_cents: unit, addons });
     total += unit * line.quantity;
   }
   return { items, requirements, total_cents: total };
@@ -62,7 +75,13 @@ export async function createOrder(data, actor, source, customerId = null) {
   requireValue(typeof data.customer_name === 'string' && data.customer_name.trim().length >= 1 && data.customer_name.trim().length <= 80, 'Enter a customer name of up to 80 characters.');
   requireValue(uuidPattern.test(data.request_key || ''), 'Your checkout has expired. Reload the cart.');
   const lines = validateLines(data.lines), name = data.customer_name.trim();
-  const hash = createHash('sha256').update(JSON.stringify([actor, source, name, lines])).digest('hex');
+  const redeemPoints = data.redeem_points === true || data.redeem_points === String(loyaltyRewardPoints);
+  requireValue(data.redeem_points === undefined || redeemPoints, 'Choose a valid loyalty reward.');
+  const rewardItemIndex = redeemPoints && typeof data.reward_item_index === 'string' && /^\d+$/.test(data.reward_item_index)
+    ? Number(data.reward_item_index) : null;
+  requireValue(!redeemPoints || (source === 'web' && customerId && Number.isInteger(rewardItemIndex)
+    && rewardItemIndex >= 0 && rewardItemIndex < lines.length), 'Choose a small drink in your cart to redeem your reward.');
+  const hash = createHash('sha256').update(JSON.stringify([actor, source, name, lines, redeemPoints, rewardItemIndex])).digest('hex');
   const replay = existing => {
     requireValue(existing.actor === actor && existing.request_hash === hash, 'This checkout identifier belongs to a different order.', 409);
     return getOrder(existing.id);
@@ -74,11 +93,31 @@ export async function createOrder(data, actor, source, customerId = null) {
         requireValue(existing[0].actor === actor && existing[0].request_hash === hash, 'This checkout identifier belongs to a different order.', 409);
         return existing[0].id;
       }
+      if (redeemPoints) {
+        const [[user]] = await db.execute("SELECT id FROM tf_users WHERE id=? AND role='customer' FOR UPDATE", [customerId]);
+        requireValue(user, 'Only customer accounts can redeem loyalty rewards.', 403);
+        const loyalty = await loyaltySummary(customerId, db);
+        requireValue(loyalty.available >= loyaltyRewardPoints, 'You do not have enough available points for this reward.', 409);
+      }
       const priced = await quote(lines, db);
+      let rewardItem = null;
+      if (redeemPoints) {
+        const selected = priced.items[rewardItemIndex];
+        requireValue(selected?.size === 'Small', 'Choose a small drink in your cart to redeem your reward.');
+        const rewardQuote = await quote([{ ...lines[rewardItemIndex], quantity: 1, addon_ids: [] }], db);
+        rewardItem = rewardQuote.items[0];
+        for (const [ingredientId, quantity] of rewardQuote.requirements) {
+          priced.requirements.set(ingredientId, (priced.requirements.get(ingredientId) || 0) + quantity);
+        }
+      }
       if (data.quoted_total_cents !== undefined) requireValue(Number(data.quoted_total_cents) === priced.total_cents, 'Menu prices changed. Review your cart total before submitting.');
-      const [insert] = await db.execute('INSERT INTO tf_orders (request_key,request_hash,tracking_token,customer_id,customer_name,actor,source,total_cents) VALUES (?,?,?,?,?,?,?,?)', [data.request_key, hash, randomUUID(), customerId, name, actor, source, priced.total_cents]);
+      const [insert] = await db.execute('INSERT INTO tf_orders (request_key,request_hash,tracking_token,customer_id,customer_name,actor,source,total_cents,loyalty_points_used) VALUES (?,?,?,?,?,?,?,?,?)', [data.request_key, hash, randomUUID(), customerId, name, actor, source, priced.total_cents, redeemPoints ? loyaltyRewardPoints : 0]);
       for (const item of priced.items) {
         await db.execute('INSERT INTO tf_order_items (order_id,variant_id,product_name,size,sugar,ice,quantity,unit_cents,addons) VALUES (?,?,?,?,?,?,?,?,?)', [insert.insertId, item.variant_id, item.product_name, item.size, item.sugar, item.ice, item.quantity, item.unit_cents, JSON.stringify(item.addons)]);
+      }
+      if (rewardItem) {
+        await db.execute('INSERT INTO tf_order_items (order_id,variant_id,product_name,size,sugar,ice,quantity,unit_cents,addons) VALUES (?,?,?,?,?,?,?,?,?)',
+          [insert.insertId, rewardItem.variant_id, rewardItem.product_name, rewardItem.size, rewardItem.sugar, rewardItem.ice, 1, 0, JSON.stringify([])]);
       }
       for (const [ingredientId, quantity] of priced.requirements) {
         await db.execute('INSERT INTO tf_requirements (order_id,ingredient_id,amount_milli) VALUES (?,?,?)', [insert.insertId, ingredientId, quantity]);
@@ -115,10 +154,36 @@ export async function confirmPayment(orderId, paidBy = null) {
       await db.execute('UPDATE tf_ingredients SET stock_milli=stock_milli-? WHERE id=?', [need.amount_milli, ingredient.id]);
       await db.execute('INSERT INTO tf_stock_movements (ingredient_id,order_id,user_id,delta_milli,reason) VALUES (?,?,?,?,?)', [ingredient.id, order.id, paidBy, -need.amount_milli, `Payment confirmed: ${orderCode(order.id)}`]);
     }
+    if (order.customer_id) {
+      const [[customer]] = await db.execute("SELECT id FROM tf_users WHERE id=? AND role='customer' FOR UPDATE", [order.customer_id]);
+      if (customer) {
+        if (order.loyalty_points_used) {
+          const loyalty = await loyaltySummary(customer.id, db);
+          requireValue(loyalty.balance >= order.loyalty_points_used, 'Reserved loyalty points are no longer available. Payment was not confirmed.', 409);
+          await db.execute("INSERT INTO tf_loyalty_ledger (user_id,order_id,points_delta,entry_type) VALUES (?,?,?,'redeemed')",
+            [customer.id, order.id, -order.loyalty_points_used]);
+        }
+        const pointsEarned = Math.floor(Number(order.total_cents) / 1000) * loyaltyPointsPerTenPesos;
+        if (pointsEarned > 0) {
+          await db.execute("INSERT INTO tf_loyalty_ledger (user_id,order_id,points_delta,entry_type) VALUES (?,?,?,'earned')",
+            [customer.id, order.id, pointsEarned]);
+        }
+      }
+    }
     await db.execute("UPDATE tf_orders SET status='queued',paid_at=UTC_TIMESTAMP(),paid_by=? WHERE id=?", [paidBy, order.id]);
     await db.execute("INSERT INTO tf_order_events (order_id,type) VALUES (?,'paid')", [order.id]);
   });
   return getOrder(orderId);
+}
+
+export async function cancelUnpaidOrder(orderId, customerId) {
+  await transaction(async db => {
+    const [orders] = await db.execute('SELECT * FROM tf_orders WHERE id=? FOR UPDATE', [id(orderId)]);
+    requireValue(orders.length && Number(orders[0].customer_id) === Number(customerId), 'Order not found.', 404);
+    requireValue(orders[0].status === 'unpaid', 'Only unpaid orders can be cancelled.', 409);
+    await db.execute("UPDATE tf_orders SET status='cancelled' WHERE id=?", [orders[0].id]);
+    await db.execute("INSERT INTO tf_order_events (order_id,type) VALUES (?,'cancelled')", [orders[0].id]);
+  });
 }
 
 export async function updateStatus(orderId, target, role) {
@@ -143,7 +208,7 @@ export async function listOrders({ kitchen = false, completed = false, customerI
   if (customerId) { sql += ' AND customer_id=?'; parameters.push(customerId); }
   if (kitchen) sql += " AND paid_at IS NOT NULL AND status IN ('queued','preparing','ready')";
   else if (completed) sql += " AND status='completed'";
-  else sql += " AND status!='completed'";
+  else sql += " AND status NOT IN ('completed','cancelled')";
   sql += kitchen ? ' ORDER BY paid_at,id LIMIT 100' : ' ORDER BY id DESC LIMIT 100';
   const [rows] = await pool.execute(sql, parameters);
   return Promise.all(rows.map(row => getOrder(row.id)));

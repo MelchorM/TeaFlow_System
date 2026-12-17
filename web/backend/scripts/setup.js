@@ -26,6 +26,13 @@ try {
   if (!recipeColumns.length) await db.query("ALTER TABLE tf_recipes ADD COLUMN option_basis ENUM('fixed','sugar','ice') NOT NULL DEFAULT 'fixed'");
   const [orderVariantColumns] = await db.query("SHOW COLUMNS FROM tf_order_items LIKE 'variant_id'");
   if (!orderVariantColumns.length) await db.query('ALTER TABLE tf_order_items ADD COLUMN variant_id INT UNSIGNED NULL AFTER order_id');
+  const [loyaltyPointsColumns] = await db.query("SHOW COLUMNS FROM tf_orders LIKE 'loyalty_points_used'");
+  if (!loyaltyPointsColumns.length) await db.query('ALTER TABLE tf_orders ADD COLUMN loyalty_points_used INT UNSIGNED NOT NULL DEFAULT 0 AFTER total_cents');
+  const [orderStatusColumns] = await db.query("SHOW COLUMNS FROM tf_orders LIKE 'status'");
+  if (!orderStatusColumns.length) throw new Error('The orders table is missing its status column.');
+  if (!orderStatusColumns[0].Type.includes("'cancelled'")) {
+    await db.query("ALTER TABLE tf_orders MODIFY status ENUM('unpaid','queued','preparing','ready','completed','cancelled') NOT NULL DEFAULT 'unpaid'");
+  }
   const [seeded] = await db.execute("SELECT value FROM tf_meta WHERE name='catalog_seeded'");
   if (!seeded.length) {
     await db.beginTransaction();
