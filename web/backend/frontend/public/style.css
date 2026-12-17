@@ -123,6 +123,10 @@ h3 { margin: 0 0 10px; font-size: 16px; line-height: 1.35; font-weight: 680; }
   transition: border-color .15s, box-shadow .15s;
 }
 .form-control:focus, .form-select:focus { border-color: var(--green); box-shadow: 0 0 0 3px #23584c14; }
+.password-input-wrap { position: relative; margin-top: 6px; }
+.password-input-wrap .form-control { margin-top: 0; padding-right: 68px; }
+.password-toggle { position: absolute; top: 50%; right: 8px; min-width: 48px; padding: 6px 8px; transform: translateY(-50%); border: 0; border-radius: 6px; background: transparent; color: var(--green); font-size: 11px; font-weight: 700; cursor: pointer; }
+.password-toggle:hover { background: var(--mint); }
 .field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; margin-bottom: 13px; }
 .field-pair label, .stack-form label, .inline-form label { display: block; min-width: 0; color: #40534a; font-size: 11px; font-weight: 650; }
 .field-pair input, .field-pair select, .stack-form input, .stack-form select, .inline-form input, .inline-form select { margin-top: 6px; }

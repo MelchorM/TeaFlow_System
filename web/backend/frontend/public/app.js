@@ -1,5 +1,17 @@
 const money = cents => `₱${(cents / 100).toFixed(2)}`;
 const currentPath = window.location.pathname.replace(/\/$/, '') || '/';
+document.querySelectorAll('[data-password-toggle]').forEach(button => {
+  const input = document.getElementById(button.getAttribute('aria-controls'));
+  if (!input) return;
+  const label = button.dataset.passwordLabel || 'password';
+  button.addEventListener('click', () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    button.textContent = show ? 'Hide' : 'Show';
+    button.setAttribute('aria-label', `${show ? 'Hide' : 'Show'} ${label}`);
+    button.setAttribute('aria-pressed', String(show));
+  });
+});
 document.querySelectorAll('.main-nav a[href], .staff-nav a[href]').forEach(link => {
   const linkPath = new URL(link.href, window.location.origin).pathname.replace(/\/$/, '') || '/';
   const matches = linkPath === currentPath || (linkPath !== '/' && currentPath.startsWith(`${linkPath}/`));

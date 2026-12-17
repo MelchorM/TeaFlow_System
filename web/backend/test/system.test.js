@@ -103,6 +103,23 @@ test('staff can change their password and revoke other signed-in sessions', asyn
   assert.equal(revoked, undefined);
 });
 
+test('sign-in, registration, change, and reset forms expose accessible password toggles', async () => {
+  const pages = [
+    { response: await request(app).get('/login'), ids: ['auth-password'] },
+    { response: await request(app).get('/register'), ids: ['auth-password', 'auth-confirm-password'] },
+    { response: await agents.admin.get('/account/password'), ids: ['current-password', 'new-password', 'confirm-new-password'] },
+    { response: await request(app).get('/reset-password'), ids: ['reset-new-password', 'reset-confirm-password'] },
+  ];
+
+  for (const { response, ids } of pages) {
+    assert.equal(response.status, 200);
+    for (const id of ids) {
+      assert.match(response.text, new RegExp(`id="${id}"[^>]*type="password"`));
+      assert.match(response.text, new RegExp(`data-password-toggle[^>]*aria-controls="${id}"`));
+    }
+  }
+});
+
 test('landing best sellers auto-rotate and show only a drink name and price', async () => {
   const result = await request(app).get('/');
   assert.equal(result.status, 200);
