@@ -20,7 +20,7 @@ execFileSync(process.execPath, [path.resolve('scripts/setup.js')], { env: proces
 const { pool } = await import('../src/db.js');
 const { config } = await import('../src/config.js');
 const { createApp } = await import('../src/app.js');
-const { passwordHash } = await import('../src/security.js');
+const { passwordHash, verifyPassword } = await import('../src/security.js');
 const { createOrder, confirmPayment, dailySummary, dashboardOperations, inventoryRisks, salesReport, updateStatus } = await import('../src/orders.js');
 const app = createApp();
 const agents = {};
@@ -72,6 +72,35 @@ after(async () => {
     assert.match(dbName, /^teaflow_test_[a-f0-9]{32}$/);
     await connection.query(`DROP DATABASE \`${dbName}\``);
   } finally { await connection.end(); }
+});
+
+test('staff can change their password and revoke other signed-in sessions', async () => {
+  const email = `password-change-${randomUUID()}@tests.local`;
+  const [created] = await pool.execute('INSERT INTO tf_users (name,email,password_hash,role) VALUES (?,?,?,?)',
+    ['Password Change Test', email, await passwordHash('testing-password-123'), 'admin']);
+  const ownerSession = request.agent(app);
+  const ownerLogin = await post(ownerSession, '/login', { email, password: 'testing-password-123' }, '/login');
+  assert.equal(ownerLogin.status, 302);
+  const otherSessionId = `password-change-test-${randomUUID()}`;
+  await pool.execute('INSERT INTO tf_sessions (session_id,expires,data) VALUES (?,?,?)',
+    [otherSessionId, Date.now() + 3600000, JSON.stringify({ userId: created.insertId, cookie: {} })]);
+
+  const incorrect = await post(ownerSession, '/account/password', {
+    current_password: 'incorrect-password', password: 'replacement-password-456', confirm_password: 'replacement-password-456',
+  });
+  assert.equal(incorrect.status, 401);
+
+  const changed = await post(ownerSession, '/account/password', {
+    current_password: 'testing-password-123', password: 'replacement-password-456', confirm_password: 'replacement-password-456',
+  });
+  assert.equal(changed.status, 302);
+  assert.equal(changed.headers.location, '/account/password');
+  assert.equal((await ownerSession.get('/staff/overview')).status, 200);
+  const [[saved]] = await pool.execute('SELECT password_hash FROM tf_users WHERE id=?', [created.insertId]);
+  assert.equal(await verifyPassword('testing-password-123', saved.password_hash), false);
+  assert.equal(await verifyPassword('replacement-password-456', saved.password_hash), true);
+  const [[revoked]] = await pool.execute('SELECT session_id FROM tf_sessions WHERE session_id=?', [otherSessionId]);
+  assert.equal(revoked, undefined);
 });
 
 test('landing best sellers auto-rotate and show only a drink name and price', async () => {

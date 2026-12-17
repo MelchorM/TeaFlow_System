@@ -304,6 +304,7 @@ export function createApp() {
   };
   const flash = (req, message) => { req.session.flash = { type: 'success', message }; };
   const authRate = rateLimit({ windowMs: 60000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false });
+  const passwordChangeRate = rateLimit({ windowMs: 60000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false });
   const recoveryRequestRate = rateLimit({ windowMs: 15 * 60000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false,
     message: 'Too many recovery requests. Please wait before trying again.' });
   const recoveryVerifyRate = rateLimit({ windowMs: 15 * 60000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false,
@@ -373,6 +374,28 @@ export function createApp() {
       .catch(() => console.error('Password change notification email delivery failed.')));
     req.session.flash = { type: 'success', message: 'Your password was reset. Please sign in with the new password.' };
     res.redirect('/login');
+  });
+  app.get('/account/password', login, (req, res) => res.render('change-password', { title: 'Change password' }));
+  app.post('/account/password', login, passwordChangeRate, async (req, res) => {
+    const currentPassword = req.body.current_password;
+    const password = req.body.password;
+    requireValue(typeof currentPassword === 'string' && currentPassword.length <= 128
+      && typeof password === 'string' && password.length >= 8 && password.length <= 128
+      && password === req.body.confirm_password && password !== currentPassword,
+    'Choose a different password with 8 to 128 characters and make sure both entries match.');
+    const [[user]] = await pool.execute('SELECT password_hash FROM tf_users WHERE id=?', [req.user.id]);
+    requireValue(user && await verifyPassword(currentPassword, user.password_hash), 'Your current password is incorrect.', 401);
+    const nextHash = await passwordHash(password);
+    await transaction(async connection => {
+      await connection.execute('UPDATE tf_users SET password_hash=? WHERE id=?', [nextHash, req.user.id]);
+      await connection.execute(`DELETE FROM tf_sessions WHERE session_id<>? AND JSON_VALID(data)
+        AND CAST(JSON_UNQUOTE(JSON_EXTRACT(data,'$.userId')) AS UNSIGNED)=?`, [req.sessionID, req.user.id]);
+    });
+    setImmediate(() => sendEmail({ to: req.user.email, subject: 'Your BESTBREW password was changed',
+      text: 'Your BESTBREW password was changed. If you did not make this change, contact BESTBREW staff.' })
+      .catch(() => console.error('Password change notification email delivery failed.')));
+    flash(req, 'Your password was changed. Other signed-in sessions have been logged out.');
+    res.redirect('/account/password');
   });
   app.post('/register', authRate, async (req, res) => {
     requireValue(typeof req.body.name === 'string' && req.body.name.trim().length >= 1 && req.body.name.trim().length <= 80, 'Enter your name (up to 80 characters).');

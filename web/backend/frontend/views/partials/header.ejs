@@ -25,6 +25,7 @@
   <% if (['admin','kitchen'].includes(user.role)) { %><a href="/staff/kitchen">Kitchen queue</a><% } %>
   <a href="/staff/devices">IoT status</a>
   <% if (user.role === 'admin') { %><a href="/staff/products">Products & recipes</a><% } %>
+  <a href="/account/password">Change password</a>
   <span class="staff-identity"><%= user.name %> · <%= user.role %></span>
 </nav>
 <% } %>
