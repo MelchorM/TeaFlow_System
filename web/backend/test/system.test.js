@@ -435,6 +435,52 @@ test('customer reward redemption reserves 100 points, grants a free small drink,
   assert.equal(pointRows.count, 2);
 });
 
+test('customers can privately submit and update feedback only for their own paid website orders', async () => {
+  const customer = await newCustomer(), otherCustomer = await newCustomer();
+  const order = await createOrder(orderData(), `feedback:${randomUUID()}`, 'web', customer.id);
+  const feedbackPath = `/orders/${order.id}/feedback`;
+  assert.equal((await customer.agent.get(feedbackPath)).status, 404);
+  const walkIn = await createOrder(orderData(), `feedback-walkin:${randomUUID()}`, 'cashier');
+  await confirmPayment(walkIn.id);
+  assert.equal((await customer.agent.get(`/orders/${walkIn.id}/feedback`)).status, 404);
+  await confirmPayment(order.id);
+
+  const form = await customer.agent.get(feedbackPath);
+  assert.equal(form.status, 200);
+  assert.match(form.text, /private to the shop/i);
+  assert.equal((await otherCustomer.agent.get(feedbackPath)).status, 404);
+  assert.equal((await post(otherCustomer.agent, feedbackPath, { rating: '5' }, '/my-orders')).status, 404);
+  assert.equal((await post(customer.agent, feedbackPath, { rating: '6' }, '/my-orders')).status, 422);
+  assert.equal((await post(customer.agent, feedbackPath, { rating: '5', comment_text: 'x'.repeat(1001) }, '/my-orders')).status, 422);
+
+  const maxLength = await post(customer.agent, feedbackPath, { rating: '5', comment_text: 'x'.repeat(1000) }, '/my-orders');
+  assert.equal(maxLength.status, 302);
+  const [[savedLength]] = await pool.execute('SELECT CHAR_LENGTH(comment_text) AS length FROM tf_customer_feedback WHERE order_id=?', [order.id]);
+  assert.equal(savedLength.length, 1000);
+  const first = await post(customer.agent, feedbackPath, { rating: '5', comment_text: 'Great tea!' }, '/my-orders');
+  assert.equal(first.status, 302);
+  const [[saved]] = await pool.execute('SELECT rating,comment_text FROM tf_customer_feedback WHERE order_id=?', [order.id]);
+  assert.deepEqual(saved, { rating: 5, comment_text: 'Great tea!' });
+
+  const noComment = await post(customer.agent, feedbackPath, { rating: '3' }, '/my-orders');
+  assert.equal(noComment.status, 302);
+  const [[withoutComment]] = await pool.execute('SELECT rating,comment_text FROM tf_customer_feedback WHERE order_id=?', [order.id]);
+  assert.deepEqual(withoutComment, { rating: 3, comment_text: '' });
+  const update = await post(customer.agent, feedbackPath, { rating: '4', comment_text: 'Still enjoyed it.' }, '/my-orders');
+  assert.equal(update.status, 302);
+  const [[updated]] = await pool.execute('SELECT rating,comment_text FROM tf_customer_feedback WHERE order_id=?', [order.id]);
+  assert.deepEqual(updated, { rating: 4, comment_text: 'Still enjoyed it.' });
+  const [[count]] = await pool.execute('SELECT COUNT(*) AS count FROM tf_customer_feedback WHERE order_id=?', [order.id]);
+  assert.equal(count.count, 1);
+  const staffPage = await agents.admin.get('/staff/feedback');
+  assert.equal(staffPage.status, 200);
+  assert.match(staffPage.text, /Still enjoyed it\./);
+  assert.match(staffPage.text, new RegExp(`BB-${String(order.id).padStart(5, '0')}`));
+  assert.equal((await agents.cashier.get('/staff/feedback')).status, 200);
+  assert.equal((await agents.kitchen.get('/staff/feedback')).status, 403);
+  assert.equal((await customer.agent.get('/staff/feedback')).status, 403);
+});
+
 test('server pricing ignores supplied item totals and records toppings', async () => {
   const data = orderData(2); data.lines[0].addon_ids = [addon.id]; data.lines[0].unit_cents = 1;
   const [[price]] = await pool.execute('SELECT price_cents FROM tf_variants WHERE id=?', [variant]);

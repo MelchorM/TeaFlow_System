@@ -317,6 +317,19 @@ h3 { margin: 0 0 10px; font-size: 16px; line-height: 1.35; font-weight: 680; }
 .history-filters label { flex: 1 1 170px; color: #40534a; font-size: 11px; font-weight: 650; }
 .history-filters label input { margin-top: 6px; }
 .history-count { margin: 8px 0 14px; font-size: 11px; }
+.feedback-summary { display: flex; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
+.feedback-summary .panel { flex: 1 1 180px; padding: 18px; }
+.feedback-summary strong { display: block; margin-top: 5px; font-size: 22px; }
+.feedback-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.feedback-grid > .empty-state { grid-column: 1 / -1; }
+.feedback-card { padding: 18px; }
+.feedback-card-heading { display: flex; justify-content: space-between; gap: 12px; }
+.feedback-card-heading h2 { margin: 0; font-size: 16px; }
+.feedback-card-meta, .feedback-private-note { color: var(--muted); font-size: 11px; }
+.feedback-comment { margin: 16px 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.feedback-rating { color: var(--green); font-weight: 750; white-space: nowrap; }
+.feedback-form-panel { max-width: 680px; margin: 0 auto; padding: 22px; }
+.feedback-form-panel textarea { min-height: 130px; }
 .pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 20px 0; color: var(--muted); font-size: 11px; }
 .ready-note { margin: 0; padding: 11px; border-radius: 8px; background: var(--mint); text-align: center; font-size: 11px; }
 .sync-status { display: inline-block; margin: 17px 0; color: var(--muted); font-size: 11px; }
@@ -474,7 +487,7 @@ button, a, input, select, summary { -webkit-tap-highlight-color: transparent; }
   .drink-detail-layout { grid-template-columns: 1fr; }
   .drink-detail-photo { min-height: 280px; }
   .checkout-panel { position: static; }
-  .order-grid, .inventory-grid { grid-template-columns: 1fr; }
+  .order-grid, .inventory-grid, .feedback-grid { grid-template-columns: 1fr; }
   .device-status-grid { grid-template-columns: 1fr; }
   .overview-actions { grid-template-columns: 1fr; }
   .overview-detail-grid { grid-template-columns: 1fr; }

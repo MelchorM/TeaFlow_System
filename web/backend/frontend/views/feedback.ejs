@@ -1,0 +1,17 @@
+<%- include('partials/header', {title}) %>
+<div class="page-heading"><p class="eyebrow">STAFF WORKSPACE</p><h1>Customer feedback</h1><p>Private feedback from paid website orders. Only the latest 100 entries are listed.</p></div>
+<div class="feedback-summary">
+  <section class="panel"><span class="muted">Total feedback</span><strong><%= summary.total_count %></strong></section>
+  <section class="panel"><span class="muted">Average rating</span><strong><%= summary.average_rating===null?'N/A':`${summary.average_rating} / 5` %></strong></section>
+</div>
+<section class="feedback-grid">
+  <% if(!feedback.length) { %><div class="empty-state"><h2>No feedback yet.</h2><p>Customer ratings will appear here after paid website orders.</p></div><% } %>
+  <% for(const entry of feedback) { %>
+    <article class="panel feedback-card">
+      <div class="feedback-card-heading"><h2>BB-<%= String(entry.order_id).padStart(5,'0') %></h2><span class="feedback-rating"><%= entry.rating %> / 5</span></div>
+      <p class="feedback-card-meta"><%= entry.customer_name %> | Updated <%= when(entry.updated_at) %></p>
+      <p class="feedback-comment"><%= entry.comment_text || 'No written comment.' %></p>
+    </article>
+  <% } %>
+</section>
+<%- include('partials/footer') %>

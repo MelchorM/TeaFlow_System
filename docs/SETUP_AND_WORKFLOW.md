@@ -45,6 +45,10 @@ Try one complete flow:
 
 Signed-in customer accounts earn 1 point for every ₱10 paid on a website order. Points are added only after the cashier confirms payment. Customers can view their balance and activity from **Loyalty rewards**. At 100 available points, a customer can add one free small drink to a website order from the cart; points are deducted after payment. Points reserved for an unpaid reward order are released when the customer cancels that order. Walk-in orders without a signed-in customer account do not earn points.
 
+## Customer feedback
+
+After a signed-in customer pays for a website order, they can leave or update a 1–5 rating and an optional comment from **My orders**. Feedback is private and visible to admin and cashier accounts at **Customer feedback**; it is not shown publicly. Walk-in orders and unpaid orders are not eligible.
+
 ## Database and setup
 
 Configuration is in the ignored `web/backend/.env`; `web/backend/.env.example` contains the available settings. The database already contains the saved BESTBREW catalog, temporary topping prices, and clearly labeled sample recipes/stock. Old BESTBREW users and transactions were not imported.

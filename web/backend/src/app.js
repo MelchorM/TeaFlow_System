@@ -548,6 +548,33 @@ export function createApp() {
     const [ids] = await pool.execute('SELECT id FROM tf_orders WHERE customer_id=? ORDER BY id DESC LIMIT 100', [req.user.id]);
     res.render('orders', { title: 'My orders', orders: await Promise.all(ids.map(row => getOrder(row.id))), history: true, customerView: true });
   });
+  app.get('/orders/:id/feedback', roles('customer'), async (req, res) => {
+    const orderId = id(req.params.id);
+    const [[orderRow]] = await pool.execute(`SELECT id FROM tf_orders
+      WHERE id=? AND customer_id=? AND source='web' AND paid_at IS NOT NULL`, [orderId, req.user.id]);
+    requireValue(orderRow, 'Feedback is available only for your own paid website orders.', 404);
+    const [[feedback]] = await pool.execute('SELECT rating,comment_text FROM tf_customer_feedback WHERE order_id=? AND user_id=?', [orderId, req.user.id]);
+    res.set('Cache-Control', 'no-store').render('feedback-form', {
+      title: 'Order feedback', order: await getOrder(orderId), feedback,
+    });
+  });
+  app.post('/orders/:id/feedback', roles('customer'), async (req, res) => {
+    const orderId = id(req.params.id);
+    requireValue(typeof req.body.rating === 'string' && /^[1-5]$/.test(req.body.rating), 'Choose a rating from 1 to 5.');
+    const commentText = req.body.comment_text ?? '';
+    requireValue(typeof commentText === 'string', 'Enter a valid comment.');
+    const normalizedComment = commentText.trim();
+    requireValue(normalizedComment.length <= 1000, 'Comments must be 1,000 characters or fewer.');
+    const [[orderRow]] = await pool.execute(`SELECT id FROM tf_orders
+      WHERE id=? AND customer_id=? AND source='web' AND paid_at IS NOT NULL`, [orderId, req.user.id]);
+    requireValue(orderRow, 'Feedback is available only for your own paid website orders.', 404);
+    await pool.execute(`INSERT INTO tf_customer_feedback (order_id,user_id,rating,comment_text)
+      VALUES (?,?,?,?)
+      ON DUPLICATE KEY UPDATE rating=VALUES(rating),comment_text=VALUES(comment_text),updated_at=CURRENT_TIMESTAMP`,
+    [orderId, req.user.id, Number(req.body.rating), normalizedComment]);
+    flash(req, 'Feedback saved. Thank you for helping us improve.');
+    res.redirect('/my-orders');
+  });
   app.post('/orders/:id/cancel', roles('customer'), async (req, res) => {
     await cancelUnpaidOrder(req.params.id, req.user.id);
     flash(req, 'Your unpaid order was cancelled. Any reserved loyalty points are available again.');
@@ -631,6 +658,14 @@ export function createApp() {
   });
   app.get('/staff/devices', roles('admin', 'cashier', 'kitchen'), async (req, res) => {
     res.set('Cache-Control', 'no-store').render('devices', { title: 'IoT device status', ...(await deviceStatuses()) });
+  });
+  app.get('/staff/feedback', roles('admin', 'cashier'), async (req, res) => {
+    const [[summary]] = await pool.query(`SELECT COUNT(*) AS total_count, ROUND(AVG(rating),1) AS average_rating
+      FROM tf_customer_feedback`);
+    const [feedback] = await pool.query(`SELECT f.order_id,f.rating,f.comment_text,f.updated_at,o.customer_name
+      FROM tf_customer_feedback f JOIN tf_orders o ON o.id=f.order_id
+      WHERE o.source='web' ORDER BY f.updated_at DESC,f.id DESC LIMIT 100`);
+    res.set('Cache-Control', 'no-store').render('feedback', { title: 'Customer feedback', summary, feedback });
   });
   app.get('/staff/orders', roles('admin', 'cashier'), async (req, res) => {
     const history = req.query.history === '1', filters = history ? historyFilters(req.query) : { search: '', from: '', to: '' };

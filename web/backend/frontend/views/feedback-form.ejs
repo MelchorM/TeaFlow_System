@@ -1,0 +1,21 @@
+<%- include('partials/header', {title}) %>
+<div class="page-heading"><p class="eyebrow">CUSTOMER FEEDBACK</p><h1>How was your order?</h1><p>Order <strong><%= order.code %></strong>. Your feedback is private to the shop's admin and cashier.</p></div>
+<section class="panel feedback-form-panel">
+  <% if(feedback) { %><p class="notice">You have already shared feedback for this order. You can update it below.</p><% } %>
+  <form method="post" action="/orders/<%= order.id %>/feedback" class="stack-form">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <label>Rating
+      <select class="form-control" name="rating" required>
+        <option value="" disabled <%= feedback ? '' : 'selected' %>>Choose a rating</option>
+        <% for(let rating=1;rating<=5;rating++) { %><option value="<%= rating %>" <%= feedback&&Number(feedback.rating)===rating?'selected':'' %>><%= rating %> / 5</option><% } %>
+      </select>
+    </label>
+    <label>Comment (optional)
+      <textarea class="form-control" name="comment_text" maxlength="1000" rows="5" placeholder="Tell us what went well or what we could improve."><%= feedback ? feedback.comment_text : '' %></textarea>
+    </label>
+    <p class="feedback-private-note">Only the shop's admin and cashier can see this feedback.</p>
+    <button class="button" type="submit"><%= feedback ? 'Update feedback' : 'Send feedback' %></button>
+  </form>
+</section>
+<a href="/my-orders" class="back-link">Back to my orders</a>
+<%- include('partials/footer') %>
