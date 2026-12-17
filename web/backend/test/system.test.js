@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import vm from 'node:vm';
 import request from 'supertest';
 
 // Every test run gets its own database. No production orders or stock are altered.
@@ -20,7 +21,7 @@ const { pool } = await import('../src/db.js');
 const { config } = await import('../src/config.js');
 const { createApp } = await import('../src/app.js');
 const { passwordHash } = await import('../src/security.js');
-const { createOrder, confirmPayment, dailySummary, updateStatus } = await import('../src/orders.js');
+const { createOrder, confirmPayment, dailySummary, dashboardOperations, inventoryRisks, salesReport, updateStatus } = await import('../src/orders.js');
 const app = createApp();
 const agents = {};
 let variant, secondVariant, ingredientId, addon;
@@ -73,14 +74,65 @@ after(async () => {
   } finally { await connection.end(); }
 });
 
-test('menu renders BESTBREW products and all required drink options', async () => {
+test('landing best sellers auto-rotate and show only a drink name and price', async () => {
   const result = await request(app).get('/');
   assert.equal(result.status, 200);
   assert.match(result.text, /Wintermelon/);
+  assert.doesNotMatch(result.text, /Customize this drink|class="best-seller-category"|class="best-seller-rank"/);
+  assert.doesNotMatch(result.text, /View full menu|See all drinks|Browse the menu/);
+  assert.equal((result.text.match(/class="landing-category /g) ?? []).length, 3);
+  assert.match(result.text, /class="button landing-primary" href="\/menu">Explore the menu/);
+  assert.doesNotMatch(result.text, /data-best-sellers-(?:prev|next)|Previous best sellers|Next best sellers/);
+  assert.match(result.text, /class="best-seller-info"><h3>Wintermelon<\/h3><strong>[^<]+<\/strong><\/div>/);
+  const featuredLink = result.text.match(/href="(\/drinks\/\d+)" aria-label="View/);
+  assert.ok(featuredLink, 'featured drink image should open its drink page');
+  const drink = await request(app).get(featuredLink[1]);
+  assert.equal(drink.status, 200);
+  assert.match(drink.text, /name="sugar"/);
+  assert.match(drink.text, /name="ice"/);
+  assert.match(drink.text, /Crushed Oreo/);
+  assert.ok(result.headers['content-security-policy']);
+  assert.equal((result.text.match(/class="landing-category [^"]+" href="\/menu"/g) ?? []).length, 3);
+
+  const script = await request(app).get('/assets/best-sellers.js');
+  assert.equal(script.status, 200);
+  const cards = Array.from({ length: 3 }, () => ({ dataset: {}, setAttribute() {}, inert: false }));
+  const track = {
+    dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    querySelectorAll: () => cards,
+    addEventListener() {},
+    matches: () => false,
+    contains: () => false,
+  };
+  const intervals = [];
+  vm.runInNewContext(script.text, {
+    document: {
+      hidden: false,
+      activeElement: null,
+      querySelector: () => track,
+    },
+    window: {
+      matchMedia: () => ({ matches: false }),
+      setInterval: (callback, delay) => intervals.push({ callback, delay }),
+      setTimeout() {},
+    },
+  });
+  assert.equal(intervals.length, 1, 'best sellers should start autoplay');
+  assert.equal(intervals[0].delay, 2000);
+  intervals[0].callback();
+  assert.deepEqual(cards.map(card => card.dataset.position), ['left-1', 'center', 'right-1']);
+});
+
+test('drink detail page shows customization options and add to cart', async () => {
+  const [[product]] = await pool.execute('SELECT product_id FROM tf_variants WHERE id=?', [variant]);
+  const result = await request(app).get(`/drinks/${product.product_id}`);
+  assert.equal(result.status, 200);
+  assert.match(result.text, /Add-ons/);
   assert.match(result.text, /name="sugar"/);
   assert.match(result.text, /name="ice"/);
-  assert.match(result.text, /Crushed Oreo/);
-  assert.ok(result.headers['content-security-policy']);
+  assert.match(result.text, /Add to cart/);
+  assert.equal((await request(app).get('/drinks/999999999')).status, 404);
 });
 
 test('daily sales use Manila payment boundaries, all channels and completed orders without multiplying money', async () => {
@@ -108,6 +160,19 @@ test('daily sales use Manila payment boundaries, all channels and completed orde
   const empty = await dailySummary(new Date('2001-03-01T00:00:00Z'));
   assert.equal(empty.paid_orders, 0); assert.equal(empty.drinks_sold, 0); assert.equal(empty.total_cents, 0);
   assert.equal((await pool.execute('SELECT paid_at FROM tf_orders WHERE id=?', [unpaid.id]))[0][0].paid_at, null);
+  const report = await salesReport({ range: 7, now: new Date('2001-04-02T15:59:59Z') });
+  assert.equal(report.start_day, '2001-03-27');
+  assert.equal(report.end_day, '2001-04-02');
+  assert.equal(report.paid_orders, 3);
+  assert.equal(report.drinks_sold, 16);
+  assert.equal(report.total_cents, first.total_cents + second.total_cents + beforeDay.total_cents);
+  assert.deepEqual([report.previous.start_day, report.previous.end_day], ['2001-03-20', '2001-03-26']);
+  assert.equal(report.channels.reduce((sum, channel) => sum + channel.total_cents, 0), report.total_cents);
+  assert.equal(report.top_products.reduce((sum, product) => sum + product.drinks_sold, 0), report.drinks_sold);
+  const reportByDay = Object.fromEntries(report.days.map(day => [day.day, day]));
+  assert.equal(reportByDay['2001-04-01'].total_cents, beforeDay.total_cents);
+  assert.equal(reportByDay['2001-04-02'].total_cents, first.total_cents + second.total_cents);
+  assert.equal(reportByDay['2001-04-03'], undefined);
 });
 
 test('daily summary is cashier-only, authenticated and never cached', async () => {
@@ -120,17 +185,99 @@ test('daily summary is cashier-only, authenticated and never cached', async () =
   for (const field of ['paid_orders', 'drinks_sold', 'total_cents']) assert.ok(Number.isSafeInteger(response.body[field]));
 });
 
+test('overview kitchen timing and inventory runway use recorded operational data', async () => {
+  const order = await createOrder(orderData(), 'dashboard-operations-test', 'cashier');
+  const paidAt = new Date(Math.floor(Date.now() / 60000) * 60000 - 60 * 60000);
+  const readyAt = new Date(paidAt.getTime() + 8 * 60000);
+  await pool.execute("UPDATE tf_orders SET paid_at=?,status='preparing' WHERE id=?", [paidAt, order.id]);
+  await pool.execute("INSERT INTO tf_order_events (order_id,type,created_at) VALUES (?,'ready',?)", [order.id, readyAt]);
+  const operations = await dashboardOperations(new Date(paidAt.getTime() - 60000), new Date(paidAt.getTime() + 60000));
+  assert.equal(operations.ready_orders, 1);
+  assert.equal(operations.average_ready_seconds, 480);
+  assert.ok(operations.overdue_orders.some(item => item.code === `BB-${String(order.id).padStart(5, '0')}` && item.wait_minutes >= 15));
+
+  const [[ingredient]] = await pool.execute('SELECT stock_milli FROM tf_ingredients WHERE id=?', [ingredientId]);
+  const addedUse = Math.max(1000, Number(ingredient.stock_milli) * 5);
+  await pool.execute('INSERT INTO tf_stock_movements (ingredient_id,order_id,delta_milli,reason) VALUES (?,?,?,?)',
+    [ingredientId, order.id, -addedUse, 'Dashboard runway test']);
+  const risk = (await inventoryRisks()).find(item => item.id === ingredientId);
+  assert.ok(risk);
+  assert.ok(risk.order_use_milli >= addedUse);
+  if (Number(ingredient.stock_milli) > 0) assert.ok(risk.days_remaining <= 7);
+});
+
 test('all staff pages render for the owner', async () => {
-  for (const route of ['/staff/orders', '/staff/kitchen', '/staff/inventory', '/staff/products']) {
+  for (const route of ['/staff/overview', '/staff/orders', '/staff/kitchen', '/staff/inventory', '/staff/products', '/staff/devices']) {
     const result = await agents.admin.get(route);
     assert.equal(result.status, 200, route);
   }
+});
+
+test('admin and cashier overview shows 7-day and 30-day sales reports', async () => {
+  const weekly = await agents.admin.get('/staff/overview');
+  assert.equal(weekly.status, 200);
+  assert.equal(weekly.headers['cache-control'], 'no-store');
+  assert.match(weekly.text, /Sales report/);
+  assert.match(weekly.text, /Paid sales · last 7 days/);
+  assert.equal((weekly.text.match(/class="sales-chart-day"/g) || []).length, 7);
+  const monthly = await agents.cashier.get('/staff/overview?range=30');
+  assert.equal(monthly.status, 200);
+  assert.match(monthly.text, /Paid sales · last 30 days/);
+  assert.equal((monthly.text.match(/class="sales-chart-day"/g) || []).length, 30);
+  assert.match(weekly.text, /Top drinks/);
+  assert.match(weekly.text, /Sales channels/);
+  assert.match(weekly.text, /Payment to ready/);
+  assert.match(weekly.text, /Stock runway alerts/);
+  assert.match(weekly.text, /Actionable alerts/);
+  assert.match(weekly.text, /actionable-alert urgent/);
+  assert.match(weekly.text, /href="\/staff\/kitchen"/);
+  assert.match(weekly.text, /href="\/staff\/inventory"/);
+  assert.match(weekly.text, /href="\/staff\/devices"/);
+  const custom = await agents.admin.get('/staff/overview?from=2001-04-01&to=2001-04-02');
+  assert.equal(custom.status, 200);
+  assert.match(custom.text, /Paid sales · custom period/);
+  assert.equal((custom.text.match(/class="sales-chart-day"/g) || []).length, 2);
+  assert.equal((await agents.admin.get('/staff/overview?from=2025-02-30&to=2025-03-01')).status, 400);
+  assert.equal((await agents.admin.get('/staff/overview?from=2024-01-01&to=2025-01-02')).status, 400);
+  const csv = await agents.cashier.get('/staff/overview/export.csv?from=2001-04-01&to=2001-04-02');
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers['content-type'], /text\/csv/);
+  assert.match(csv.headers['content-disposition'], /bestbrew-dashboard-report\.csv/);
+  assert.match(csv.text, /Daily sales/);
+  assert.match(csv.text, /Website/);
+  assert.equal((await agents.kitchen.get('/staff/overview')).status, 403);
+});
+
+test('IoT status page records authenticated device contact and firmware telemetry', async () => {
+  const response = await request(app).get('/api/iot/state?firmware=status-page-test&uptime_ms=12345&rssi=-55&request_failures=2&pending_updates=1&poll_gap_ms=80&request_ms=50&setup_ms=4&http_ms=35&body_ms=11')
+    .set('X-Device-Key', config.cashierKey);
+  assert.equal(response.status, 200);
+  const status = await agents.admin.get('/api/staff/devices');
+  assert.equal(status.status, 200);
+  assert.equal(status.headers['cache-control'], 'no-store');
+  const cashier = status.body.devices.find(device => device.role === 'cashier');
+  assert.equal(cashier.state, 'recent-request');
+  assert.equal(cashier.firmware, 'status-page-test');
+  assert.equal(cashier.rssi, -55);
+  assert.equal(cashier.pending_updates, 1);
+  assert.equal(cashier.setup_ms, 4);
+  assert.equal(cashier.http_ms, 35);
+  assert.equal(cashier.body_ms, 11);
+  assert.equal((await agents.customer.get('/staff/devices')).status, 403);
+  const page = await agents.admin.get('/staff/devices');
+  assert.match(page.text, /Cashier terminal/);
+  assert.match(page.text, /status-page-test/);
 });
 
 test('web checkout requires login and state changes require CSRF', async () => {
   assert.equal((await request(app).post('/cart/add').type('form').send({ variant_id: variant })).status, 419);
   assert.equal((await request(app).get('/staff/orders')).status, 302);
   assert.equal((await agents.customer.get('/staff/orders')).status, 403);
+  const guest = request.agent(app), cart = await guest.get('/cart');
+  const checkout = await guest.post('/checkout').type('form').send({ _csrf: csrf(cart) });
+  assert.equal(checkout.status, 302);
+  assert.equal(checkout.headers.location, '/login');
+  assert.equal((await guest.get('/staff/qr-code')).status, 404);
 });
 
 test('registration always creates a customer even if an admin role is submitted', async () => {
@@ -352,6 +499,18 @@ test('owner can create, edit and remove a drink while cashier cannot manage prod
   assert.equal((await post(agents.admin, '/staff/products', { name: 'Owner Test Drink', category: 'Milktea', small: '29', large: '39' })).status, 302);
   const [[product]] = await pool.query("SELECT id FROM tf_products WHERE name='Owner Test Drink'");
   assert.equal((await post(agents.admin, `/staff/products/${product.id}`, { name: 'Updated Drink', category: 'Milktea', small: '30', large: '40', active: '1' })).status, 302);
+  const imagePage = await agents.admin.get('/staff/products');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const replacement = await agents.admin.post(`/staff/products/${product.id}/image`)
+    .field('_csrf', csrf(imagePage))
+    .attach('image', png, { filename: 'test-upload.png', contentType: 'image/png' });
+  assert.equal(replacement.status, 302);
+  const [[saved]] = await pool.query('SELECT image FROM tf_products WHERE id=?', [product.id]);
+  assert.match(saved.image, /^images\/menu\/.+\.png$/);
+  const invalid = await agents.admin.post(`/staff/products/${product.id}/image`)
+    .field('_csrf', csrf(imagePage))
+    .attach('image', Buffer.from('not an image'), { filename: 'invalid.txt', contentType: 'text/plain' });
+  assert.equal(invalid.status, 422);
   assert.equal((await post(agents.admin, `/staff/products/${product.id}`, { action: 'delete' })).status, 302);
   const [[deleted]] = await pool.execute('SELECT active,archived FROM tf_products WHERE id=?', [product.id]); assert.equal(deleted.active, 0); assert.equal(deleted.archived, 1);
 });

@@ -13,6 +13,24 @@ await pool.query(`CREATE TABLE IF NOT EXISTS tf_password_resets (
   INDEX(expires_at),
   FOREIGN KEY(user_id) REFERENCES tf_users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB`);
+await pool.query(`CREATE TABLE IF NOT EXISTS tf_device_health (
+  role ENUM('cashier','kitchen') PRIMARY KEY,
+  last_seen DATETIME(3) NOT NULL,
+  last_queue_fetch DATETIME(3) NULL,
+  last_status_write DATETIME(3) NULL,
+  last_order_id INT UNSIGNED NULL,
+  last_status VARCHAR(20) NULL,
+  firmware VARCHAR(64) NULL,
+  uptime_ms INT UNSIGNED NULL,
+  rssi SMALLINT NULL,
+  request_failures INT UNSIGNED NULL,
+  pending_updates INT UNSIGNED NULL,
+  poll_gap_ms INT UNSIGNED NULL,
+  request_ms INT UNSIGNED NULL,
+  setup_ms INT UNSIGNED NULL,
+  http_ms INT UNSIGNED NULL,
+  body_ms INT UNSIGNED NULL
+) ENGINE=InnoDB`);
 const app = createApp();
 const server = app.listen(config.port, config.host, () => console.log(`TeaFlow for BESTBREW: http://${config.host}:${config.port}`));
 async function stop() {

@@ -1,0 +1,26 @@
+<%- include('partials/header',{title}) %>
+<div class="page-heading"><p class="eyebrow">DEVICE DIAGNOSTICS</p><h1>IoT device status</h1><p>Recent successful authenticated queue requests from the cashier and kitchen terminals.</p></div>
+<section id="device-status-live" data-poll="device-status-live" data-poll-interval="10000" aria-live="polite">
+  <div class="device-status-grid">
+    <% for(const device of devices) { %>
+    <article class="panel device-status-card">
+      <div class="device-status-heading"><h2><%= device.role==='cashier'?'Cashier':'Kitchen' %> terminal</h2><span class="device-state <%= device.state %>"><%= device.state==='recent-request'?'Recent contact':device.state==='stale'?'No recent contact':'Not seen yet' %></span></div>
+      <dl>
+        <dt>Firmware</dt><dd><%= device.firmware || 'Not reported by device' %></dd>
+        <dt>Device uptime</dt><dd><%= device.uptime_ms==null?'Not reported':`${Math.floor(device.uptime_ms/1000)} seconds` %></dd>
+        <dt>Wi-Fi signal</dt><dd><%= device.rssi==null?'Not reported':`${device.rssi} dBm` %></dd>
+        <dt>Failed requests</dt><dd><%= device.request_failures==null?'Not reported':device.request_failures %></dd>
+        <dt>Pending updates</dt><dd><%= device.pending_updates==null?'Not reported':device.pending_updates %></dd>
+        <dt>Touch poll gap</dt><dd><%= device.poll_gap_ms==null?'Not reported':`${device.poll_gap_ms} ms` %></dd>
+        <dt>Last request timing</dt><dd><%= device.request_ms==null?'Not reported':`${device.request_ms} ms (setup ${device.setup_ms??'—'}, HTTP ${device.http_ms??'—'}, body ${device.body_ms??'—'})` %></dd>
+        <dt>Last contact</dt><dd><%= device.last_seen?when(device.last_seen):'Not recorded' %></dd>
+        <dt>Last queue fetch</dt><dd><%= device.last_queue_fetch?when(device.last_queue_fetch):'Not recorded' %></dd>
+        <dt>Last accepted status update</dt><dd><%= device.last_status_write?`${when(device.last_status_write)} · #${device.last_order_id} ${device.last_status}`:'Not recorded' %></dd>
+      </dl>
+    </article>
+    <% } %>
+  </div>
+  <p class="sync-status" role="status">Status checked <%= when(generated_at) %>. This page updates every 10 seconds. A device is marked stale after 30 seconds without a successful queue request.</p>
+  <p class="muted">Recent API contact does not prove that the terminal’s display or Wi-Fi is currently functioning. Metrics are reported by compatible firmware; older firmware may show “Not reported”.</p>
+</section>
+<%- include('partials/footer') %>

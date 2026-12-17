@@ -2,6 +2,24 @@ CREATE TABLE IF NOT EXISTS tf_meta (name VARCHAR(60) PRIMARY KEY, value VARCHAR(
 CREATE TABLE IF NOT EXISTS tf_sessions (
  session_id VARCHAR(128) PRIMARY KEY, expires BIGINT UNSIGNED NOT NULL, data MEDIUMTEXT NOT NULL, INDEX(expires)
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS tf_device_health (
+ role ENUM('cashier','kitchen') PRIMARY KEY,
+ last_seen DATETIME(3) NOT NULL,
+ last_queue_fetch DATETIME(3) NULL,
+ last_status_write DATETIME(3) NULL,
+ last_order_id INT UNSIGNED NULL,
+ last_status VARCHAR(20) NULL,
+ firmware VARCHAR(64) NULL,
+ uptime_ms INT UNSIGNED NULL,
+ rssi SMALLINT NULL,
+ request_failures INT UNSIGNED NULL,
+ pending_updates INT UNSIGNED NULL,
+ poll_gap_ms INT UNSIGNED NULL,
+ request_ms INT UNSIGNED NULL,
+ setup_ms INT UNSIGNED NULL,
+ http_ms INT UNSIGNED NULL,
+ body_ms INT UNSIGNED NULL
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS tf_users (
  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, name VARCHAR(80) NOT NULL, email VARCHAR(190) NOT NULL UNIQUE,
  password_hash VARCHAR(200) NOT NULL, role ENUM('customer','cashier','kitchen','admin') NOT NULL DEFAULT 'customer',

@@ -15,15 +15,19 @@ import { AppError, amount, id, requireValue } from './errors.js';
 import { equalSecret, passwordHash, regenerate, save, verifyPassword } from './security.js';
 import { catalog } from './catalog.js';
 import { deviceLogin, deviceLogout, optionalDeviceOperator } from './device-auth.js';
-import { confirmPayment, createOrder, dailySummary, deviceOrder, exportOrderHistory, getOrder, listOrders, lowStock, orderHistory, paidEventId, quote, updateStatus, validateLines } from './orders.js';
+import { confirmPayment, createOrder, dailySummary, dashboardOperations, deviceOrder, exportOrderHistory, getOrder, inventoryRisks, listOrders, lowStock, orderHistory, paidEventId, quote, salesReport, updateStatus, validateLines } from './orders.js';
 
 async function saveMenuImage(upload) {
   requireValue(upload?.filepath, 'Choose a JPG, PNG, or WebP image.');
   requireValue(upload.size <= 8 * 1024 * 1024, 'Choose an image smaller than 8 MB.', 413);
-  const handle = await fs.open(upload.filepath, 'r');
   let header;
-  try { header = Buffer.alloc(12); await handle.read(header, 0, header.length, 0); }
-  finally { await handle.close(); }
+  try {
+    const handle = await fs.open(upload.filepath, 'r');
+    try { header = Buffer.alloc(12); await handle.read(header, 0, header.length, 0); }
+    finally { await handle.close(); }
+  } catch {
+    throw new AppError('The image could not be read. Choose a JPG, PNG, or WebP image.', 422);
+  }
   let extension;
   if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) extension = '.jpg';
   else if (header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) extension = '.png';
@@ -32,8 +36,12 @@ async function saveMenuImage(upload) {
   const filename = `${randomUUID()}${extension}`;
   const directory = path.join(root, 'shared/assets/menu');
   const destination = path.join(directory, filename);
-  await fs.mkdir(directory, { recursive: true });
-  await fs.copyFile(upload.filepath, destination);
+  try {
+    await fs.mkdir(directory, { recursive: true });
+    await fs.copyFile(upload.filepath, destination);
+  } catch {
+    throw new AppError('The image could not be saved. Check the server folder permissions and try again.', 422);
+  }
   return { image: `images/menu/${filename}`, destination };
 }
 
@@ -49,7 +57,61 @@ function historyFilters(query = {}) {
   return { search, from: from && to && from > to ? to : from, to: from && to && from > to ? from : to };
 }
 
+function dashboardFilters(query = {}) {
+  requireValue(query.range === undefined || query.range === '7' || query.range === '30',
+    'Choose a 7-day or 30-day sales report.', 400);
+  requireValue((query.from === undefined || typeof query.from === 'string')
+    && (query.to === undefined || typeof query.to === 'string'), 'Choose valid start and end dates.', 400);
+  const range = query.range === '30' ? 30 : 7;
+  const from = typeof query.from === 'string' ? query.from : '';
+  const to = typeof query.to === 'string' ? query.to : '';
+  return { range, from, to };
+}
+
+async function overviewReport(filters) {
+  const report = await salesReport(filters);
+  const [operations, inventory, deviceHealth] = await Promise.all([
+    dashboardOperations(report.start_at, report.end_at),
+    inventoryRisks(),
+    deviceStatuses(),
+  ]);
+  const alerts = [
+    ...operations.overdue_orders.map(order => ({
+      severity: 'urgent',
+      category: 'Overdue order',
+      title: `${order.code} waiting ${order.wait_minutes} minutes`,
+      detail: `${order.status} · ${order.customer_name}`,
+      href: '/staff/kitchen',
+      action: 'Open kitchen queue',
+    })),
+    ...inventory.map(item => ({
+      severity: item.below_low ? 'urgent' : 'warning',
+      category: 'Stock attention',
+      title: item.name,
+      detail: [
+        item.below_low ? 'Below low-stock limit' : '',
+        item.days_remaining === null ? 'Runway unknown' : `${item.days_remaining} days of stock`,
+      ].filter(Boolean).join(' · '),
+      href: '/staff/inventory',
+      action: 'Review inventory',
+    })),
+    ...deviceHealth.devices.filter(device => device.state !== 'recent-request').map(device => ({
+      severity: 'warning',
+      category: 'IoT device',
+      title: `${device.role === 'cashier' ? 'Cashier' : 'Kitchen'} terminal ${device.state === 'stale' ? 'has no recent contact' : 'has never checked in'}`,
+      detail: device.state === 'stale' ? 'No successful queue request in the last 30 seconds.' : 'No successful queue request has been recorded.',
+      href: '/staff/devices',
+      action: 'Check device status',
+    })),
+  ];
+  return { report, operations, inventory, alerts };
+}
+
 function csvCell(value) { return `"${String(value ?? '').replace(/"/g, '""')}"`; }
+function reportCsvCell(value) {
+  const text = String(value ?? '');
+  return csvCell(/^[\u0000-\u0020]*[=+\-@]/.test(text) ? `'${text}` : text);
+}
 function safeReturnPath(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\') || /[\r\n]/.test(value)) return '';
   try {
@@ -58,15 +120,60 @@ function safeReturnPath(value) {
   } catch { return ''; }
 }
 
+function deviceTelemetry(query) {
+  const firmware = typeof query.firmware === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(query.firmware) ? query.firmware : null;
+  const limits = {
+    uptime_ms: [0, 4294967295], rssi: [-127, 0], request_failures: [0, 4294967295],
+    pending_updates: [0, 100], poll_gap_ms: [0, 4294967295], request_ms: [0, 4294967295],
+    setup_ms: [0, 4294967295], http_ms: [0, 4294967295], body_ms: [0, 4294967295],
+  };
+  const values = Object.entries(limits).map(([name, [min, max]]) => {
+    const raw = query[name];
+    if (typeof raw !== 'string' || !/^-?\d+$/.test(raw)) return null;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value >= min && value <= max ? value : null;
+  });
+  return [firmware, ...values];
+}
+
+async function deviceStatuses() {
+  const [rows] = await pool.query(`SELECT role,
+    DATE_FORMAT(last_seen,'%Y-%m-%dT%H:%i:%s.%fZ') AS last_seen,
+    DATE_FORMAT(last_queue_fetch,'%Y-%m-%dT%H:%i:%s.%fZ') AS last_queue_fetch,
+    DATE_FORMAT(last_status_write,'%Y-%m-%dT%H:%i:%s.%fZ') AS last_status_write,
+    last_order_id,last_status,firmware,uptime_ms,rssi,request_failures,pending_updates,
+    poll_gap_ms,request_ms,setup_ms,http_ms,body_ms
+    FROM tf_device_health`);
+  const now = Date.now();
+  return {
+    generated_at: new Date(now).toISOString(),
+    devices: ['cashier', 'kitchen'].map(role => {
+      const row = rows.find(device => device.role === role);
+      const seenAt = row ? Date.parse(row.last_seen) : NaN;
+      return {
+        role,
+        ...(row || {}),
+        state: !row ? 'never-seen' : Number.isFinite(seenAt) && now - seenAt <= 30000 ? 'recent-request' : 'stale',
+      };
+    }),
+  };
+}
+
 export function createApp() {
   requireValue(config.sessionSecret?.length >= 32, 'Run setup to create the session secret.', 500);
   const app = express();
+  if (process.env.TRUST_PROXY_HOPS !== undefined) {
+    const proxyHops = Number(process.env.TRUST_PROXY_HOPS);
+    requireValue(Number.isInteger(proxyHops) && proxyHops >= 0, 'TRUST_PROXY_HOPS must be a non-negative integer.', 500);
+    if (proxyHops > 0) app.set('trust proxy', proxyHops);
+  }
   Object.assign(app.locals, { user: null, csrf: '', flash: null, cartCount: 0 });
   const store = new MysqlSessionStore();
   app.locals.sessionStore = store;
   app.disable('x-powered-by');
   app.set('view engine', 'ejs');
   app.set('views', path.join(webRoot, 'frontend/views'));
+  app.set('view cache', false);
   app.use(helmet({ contentSecurityPolicy: { directives: { 'upgrade-insecure-requests': null } }, crossOriginEmbedderPolicy: false }));
   app.use('/assets', express.static(path.join(webRoot, 'frontend/public'), { index: false }));
   app.use('/images/menu', express.static(path.join(root, 'shared/assets/menu'), { index: false }));
@@ -100,6 +207,22 @@ export function createApp() {
     const [[base]] = await pool.query("SELECT stock_milli FROM tf_ingredients WHERE name='Drink base (sample)'");
     const eventId = await paidEventId();
     const now = new Date();
+    const telemetry = deviceTelemetry(req.query);
+    await pool.execute(`INSERT INTO tf_device_health
+      (role,last_seen,last_queue_fetch,firmware,uptime_ms,rssi,request_failures,pending_updates,poll_gap_ms,request_ms,setup_ms,http_ms,body_ms)
+      VALUES (?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),?,?,?,?,?,?,?,?,?,?)
+      ON DUPLICATE KEY UPDATE last_seen=UTC_TIMESTAMP(3),last_queue_fetch=UTC_TIMESTAMP(3),
+      firmware=IF(VALUES(firmware) IS NULL,firmware,VALUES(firmware)),
+      uptime_ms=IF(VALUES(firmware) IS NULL,uptime_ms,VALUES(uptime_ms)),
+      rssi=IF(VALUES(firmware) IS NULL,rssi,VALUES(rssi)),
+      request_failures=IF(VALUES(firmware) IS NULL,request_failures,VALUES(request_failures)),
+      pending_updates=IF(VALUES(firmware) IS NULL,pending_updates,VALUES(pending_updates)),
+      poll_gap_ms=IF(VALUES(firmware) IS NULL,poll_gap_ms,VALUES(poll_gap_ms)),
+      request_ms=IF(VALUES(firmware) IS NULL,request_ms,VALUES(request_ms)),
+      setup_ms=IF(VALUES(firmware) IS NULL,setup_ms,VALUES(setup_ms)),
+      http_ms=IF(VALUES(firmware) IS NULL,http_ms,VALUES(http_ms)),
+      body_ms=IF(VALUES(firmware) IS NULL,body_ms,VALUES(body_ms))`,
+    [req.deviceRole, ...telemetry]);
     res.set('Cache-Control', 'no-store').json({ orders: orders.map(deviceOrder), low_stock: !!low.length, low_stock_items: low, stock: base ? base.stock_milli / 1000 : null, event_id: eventId, server_time: now.toISOString(), server_unix: Math.floor(now.getTime() / 1000) });
   });
   app.get('/api/iot/summary', async (req, res) => {
@@ -114,7 +237,15 @@ export function createApp() {
     requireValue(req.deviceRole === 'cashier', 'Only the cashier device can confirm payment.', 403);
     res.json(deviceOrder(await confirmPayment(req.params.id, req.operator?.id ?? null)));
   });
-  app.post('/api/iot/orders/:id/status', async (req, res) => res.json(deviceOrder(await updateStatus(req.params.id, req.body.status, req.deviceRole))));
+  app.post('/api/iot/orders/:id/status', async (req, res) => {
+    const order = await updateStatus(req.params.id, req.body.status, req.deviceRole);
+    await pool.execute(`INSERT INTO tf_device_health (role,last_seen,last_status_write,last_order_id,last_status)
+      VALUES (?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),?,?)
+      ON DUPLICATE KEY UPDATE last_seen=UTC_TIMESTAMP(3),last_status_write=UTC_TIMESTAMP(3),
+      last_order_id=VALUES(last_order_id),last_status=VALUES(last_status)`,
+    [req.deviceRole, order.id, order.status]);
+    res.json(deviceOrder(order));
+  });
 
   app.use(session({ name: 'teaflow.sid', secret: config.sessionSecret, store, resave: false, saveUninitialized: false,
     cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 8 * 3600 * 1000 } }));
@@ -128,7 +259,7 @@ export function createApp() {
       money: cents => `₱${(Number(cents) / 100).toFixed(2)}`,
       stock: milli => (Number(milli) / 1000).toLocaleString('en-PH', { maximumFractionDigits: 3 }),
       when: date => new Date(date).toLocaleString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' }),
-      sampleRecipes: config.sampleRecipes, cartCount: (req.session.cart || []).reduce((sum, line) => sum + Number(line.quantity), 0),
+      sampleRecipes: config.sampleRecipes, cartCount: (req.session.cart || []).reduce((sum, line) => sum + Number(line.quantity), 0), debug: null,
     });
     delete req.session.flash;
     if (req.method === 'POST' && /^\/staff\/products(?:\/\d+\/image)?$/.test(req.path) && req.is('multipart/form-data')) {
@@ -260,6 +391,19 @@ export function createApp() {
   });
 
   app.get('/', async (req, res) => {
+    const { products } = await catalog();
+    const [sales] = await pool.query(`SELECT i.product_name, SUM(i.quantity) AS quantity
+      FROM tf_order_items i JOIN tf_orders o ON o.id=i.order_id
+      WHERE o.paid_at>=UTC_TIMESTAMP()-INTERVAL 30 DAY
+      GROUP BY i.product_name ORDER BY quantity DESC, i.product_name LIMIT 100`);
+    const findProduct = name => products.find(product => product.name === (name === 'Strawberrry' ? 'Strawberry' : name));
+    const soldProducts = sales.map(row => findProduct(row.product_name)).filter(product => product?.active && product.variants.some(variant => variant.available));
+    const availableProducts = products.filter(product => product.active && product.variants.some(variant => variant.available));
+    const rankedProducts = [...soldProducts, ...availableProducts.filter(product => !soldProducts.includes(product))];
+    const bestSellers = rankedProducts.map(product => ({ ...product, isBestSeller: soldProducts.includes(product), startingPrice: Math.min(...product.variants.filter(variant => variant.available).map(variant => variant.price_cents)) }));
+    res.render('landing', { title: 'BESTBREW | Sip something good', bestSellers, hasSales: soldProducts.length > 0 });
+  });
+  app.get('/menu', async (req, res) => {
     const data = await catalog();
     const [sales] = await pool.query(`SELECT i.product_name, SUM(i.quantity) AS quantity
       FROM tf_order_items i JOIN tf_orders o ON o.id=i.order_id
@@ -271,6 +415,18 @@ export function createApp() {
       : [[]];
     res.render('menu', { ...data, popularNames, favoriteIds: favorites.map(row => Number(row.product_id)), title: 'Your everyday favorite' });
   });
+  app.get('/drinks/:id', async (req, res) => {
+    const productId = id(req.params.id);
+    const { products, addons } = await catalog();
+    const product = products.find(item => Number(item.id) === productId);
+    requireValue(product, 'Drink not found.', 404);
+    res.render('drink', {
+      product,
+      addons: addons.filter(addon => addon.active && addon.in_stock),
+      available: product.variants.some(variant => variant.available),
+      title: product.name,
+    });
+  });
   app.post('/favorites/:id', roles('customer'), async (req, res) => {
     const productId = id(req.params.id);
     const [[product]] = await pool.execute('SELECT id FROM tf_products WHERE id=? AND active=TRUE AND archived=FALSE', [productId]);
@@ -279,7 +435,7 @@ export function createApp() {
     if (favorite) await pool.execute('DELETE FROM tf_user_favorites WHERE user_id=? AND product_id=?', [req.user.id, productId]);
     else await pool.execute('INSERT INTO tf_user_favorites (user_id,product_id) VALUES (?,?)', [req.user.id, productId]);
     flash(req, favorite ? 'Removed from favorites.' : 'Added to favorites.');
-    res.redirect('/');
+    res.redirect('/menu');
   });
   app.post('/cart/add', async (req, res) => {
     const addons = req.body.addon_ids === undefined ? [] : Array.isArray(req.body.addon_ids) ? req.body.addon_ids : [req.body.addon_ids];
@@ -288,7 +444,7 @@ export function createApp() {
     requireValue(cart.length <= 30, 'Your cart is full. Please check out first.');
     await quote(cart);
     req.session.cart = cart; delete req.session.checkoutKey;
-    flash(req, 'Drink added to your cart.'); res.redirect('/');
+    flash(req, 'Drink added to your cart.'); res.redirect('/menu');
   });
   app.post('/cart/:index/remove', (req, res) => {
     const index = Number(req.params.index);
@@ -380,13 +536,50 @@ export function createApp() {
   });
 
   app.get('/staff', roles('admin', 'cashier', 'kitchen'), (req, res) => res.redirect(req.user.role === 'kitchen' ? '/staff/kitchen' : '/staff/overview'));
+  app.get('/staff/overview/export.csv', roles('admin', 'cashier'), async (req, res) => {
+    const filters = dashboardFilters(req.query);
+    const { report, operations, inventory } = await overviewReport(filters);
+    const rows = [
+      ['Section', 'Metric', 'Value', 'Details'],
+      ['Period', 'From', report.start_day, 'Philippines time'],
+      ['Period', 'To', report.end_day, 'Philippines time'],
+      ['Sales', 'Revenue (PHP)', (report.total_cents / 100).toFixed(2), 'Selected period'],
+      ['Sales', 'Paid orders', report.paid_orders, 'Selected period'],
+      ['Sales', 'Drinks sold', report.drinks_sold, 'Selected period'],
+      ['Comparison', 'Previous period', `${report.previous.start_day} to ${report.previous.end_day}`, 'Equal-length period'],
+      ['Comparison', 'Revenue change (%)', report.revenue_change_pct ?? 'N/A', ''],
+      ['Comparison', 'Paid orders change (%)', report.orders_change_pct ?? 'N/A', ''],
+      ['Comparison', 'Drinks sold change (%)', report.drinks_change_pct ?? 'N/A', ''],
+      ...report.days.map(day => ['Daily sales', day.day, (day.total_cents / 100).toFixed(2), `${day.paid_orders} paid orders; ${day.drinks_sold} drinks`]),
+      ...report.channels.map(channel => ['Channel', channel.label, (channel.total_cents / 100).toFixed(2), `${channel.paid_orders} paid orders; ${channel.drinks_sold} drinks`]),
+      ...report.top_products.map(product => ['Top product', product.product_name, product.drinks_sold, `${(product.sales_cents / 100).toFixed(2)} PHP sales`]),
+      ['Kitchen', 'Average payment-to-ready (minutes)', operations.average_ready_seconds === null ? 'N/A' : (operations.average_ready_seconds / 60).toFixed(1), `${operations.ready_orders} ready orders`],
+      ...operations.overdue_orders.map(order => ['Kitchen overdue', order.code, order.wait_minutes, `${order.status}; ${order.customer_name}`]),
+      ...inventory.map(item => ['Inventory risk', item.name, item.days_remaining ?? 'Unknown', `${item.stock_milli / 1000} ${item.unit}; last 30-day order use ${item.order_use_milli / 1000} ${item.unit}${item.below_low ? '; below low-stock limit' : ''}`]),
+    ];
+    res.set('Cache-Control', 'no-store');
+    res.type('text/csv').set('Content-Disposition', 'attachment; filename="bestbrew-dashboard-report.csv"')
+      .send(rows.map(row => row.map(reportCsvCell).join(',')).join('\r\n'));
+  });
   app.get('/staff/overview', roles('admin', 'cashier'), async (req, res) => {
+    const filters = dashboardFilters(req.query);
+    const reportRange = filters.range;
     const [[counts]] = await pool.query(`SELECT
       COALESCE(SUM(status='unpaid'),0) AS waiting_payment,
       COALESCE(SUM(status IN ('queued','preparing','ready')),0) AS kitchen_queue
       FROM tf_orders WHERE status!='completed'`);
-    res.render('overview', { title: 'Staff overview', summary: await dailySummary(), low: await lowStock(),
-      waitingPayment: Number(counts.waiting_payment), kitchenQueue: Number(counts.kitchen_queue) });
+    const [summary, dashboard] = await Promise.all([dailySummary(), overviewReport(filters)]);
+    res.set('Cache-Control', 'no-store').render('overview', {
+      title: 'Staff overview', summary, ...dashboard, reportRange,
+      customRange: Boolean(filters.from || filters.to), from: filters.from, to: filters.to,
+      waitingPayment: Number(counts.waiting_payment), kitchenQueue: Number(counts.kitchen_queue),
+    });
+  });
+  app.get('/api/staff/devices', roles('admin', 'cashier', 'kitchen'), async (req, res) => {
+    res.set('Cache-Control', 'no-store').json(await deviceStatuses());
+  });
+  app.get('/staff/devices', roles('admin', 'cashier', 'kitchen'), async (req, res) => {
+    res.set('Cache-Control', 'no-store').render('devices', { title: 'IoT device status', ...(await deviceStatuses()) });
   });
   app.get('/staff/orders', roles('admin', 'cashier'), async (req, res) => {
     const history = req.query.history === '1', filters = history ? historyFilters(req.query) : { search: '', from: '', to: '' };
@@ -417,7 +610,7 @@ export function createApp() {
     res.set('Content-Disposition', 'attachment; filename="bestbrew-order-history.csv"');
     res.send(`\uFEFF${rows.map(row => row.map(csvCell).join(',')).join('\r\n')}`);
   });
-  app.post('/staff/walk-in', roles('admin', 'cashier'), (req, res) => { req.session.walkIn = true; flash(req, 'Walk-in order started. Choose drinks, then check out.'); res.redirect('/'); });
+  app.post('/staff/walk-in', roles('admin', 'cashier'), (req, res) => { req.session.walkIn = true; flash(req, 'Walk-in order started. Choose drinks, then check out.'); res.redirect('/menu'); });
   app.post('/staff/orders/:id/pay', roles('admin', 'cashier'), async (req, res) => {
     await confirmPayment(req.params.id, req.user.id); flash(req, 'Payment confirmed. The order is in the kitchen queue.'); res.redirect('/staff/orders');
   });
@@ -513,9 +706,14 @@ export function createApp() {
   app.use((error, req, res, next) => {
     const status = error.status || (['ER_DUP_ENTRY', 'ER_NO_REFERENCED_ROW_2'].includes(error.code) ? 422 : 500);
     const message = status === 500 ? 'Something went wrong. Please try again.' : error.code === 'ER_DUP_ENTRY' ? 'That record already exists.' : error.code === 'ER_NO_REFERENCED_ROW_2' ? 'The selected record is unavailable.' : error.message;
-    if (status === 500) console.error(error);
+    if (status === 500) console.error(`[TeaFlow] ${req.method} ${req.originalUrl}`, error);
     if (req.path.startsWith('/api/')) return res.status(status).json({ message });
-    res.status(status).render('error', { title: 'Please check your request', message, status });
+    const debug = process.env.NODE_ENV === 'production' ? null : {
+      path: req.path,
+      message: error.message,
+      code: error.code || error.errno || '',
+    };
+    res.status(status).render('error', { title: 'Please check your request', message, status, debug });
   });
   return app;
 }

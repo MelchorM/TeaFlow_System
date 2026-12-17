@@ -206,6 +206,199 @@ export async function dailySummary(now = new Date()) {
   return { day, timezone: 'Asia/Manila', ...totals, generated_at: now.toISOString() };
 }
 
+const reportDayMs = 86400000;
+const manilaOffsetMs = 8 * 3600000;
+const emptySales = () => ({ paid_orders: 0, total_cents: 0, drinks_sold: 0 });
+function shiftDateKey(day, amount) {
+  const date = new Date(`${day}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + amount);
+  return date.toISOString().slice(0, 10);
+}
+function validDateKey(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (value < '1000-01-01' || value > '9998-12-31') return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+function manilaBoundary(day) {
+  return new Date(Date.parse(`${day}T00:00:00.000Z`) - manilaOffsetMs);
+}
+function safeSalesTotals(values) {
+  requireValue(Object.values(values).every(value => Number.isSafeInteger(value) && value >= 0),
+    'Sales report totals are outside the supported range.', 500);
+  return values;
+}
+
+export async function salesReport({ range = 7, from = '', to = '', now = new Date() } = {}) {
+  requireValue(range === 7 || range === 30, 'Choose a 7-day or 30-day sales report.', 400);
+  requireValue(now instanceof Date && Number.isFinite(now.getTime()), 'Sales report time is invalid.', 500);
+  const hasCustomRange = from !== '' || to !== '';
+  if (hasCustomRange) {
+    requireValue(validDateKey(from) && validDateKey(to), 'Choose valid start and end dates.', 400);
+    requireValue(from <= to, 'The start date must be on or before the end date.', 400);
+  } else {
+    to = new Date(now.getTime() + manilaOffsetMs).toISOString().slice(0, 10);
+    from = shiftDateKey(to, -(range - 1));
+  }
+  const dayCount = Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / reportDayMs) + 1;
+  requireValue(dayCount >= 1 && dayCount <= 366, 'Choose a date range of 366 days or fewer.', 400);
+
+  const previousStartDay = shiftDateKey(from, -dayCount);
+  const nextDay = shiftDateKey(to, 1);
+  requireValue(validDateKey(previousStartDay) && validDateKey(nextDay), 'Choose dates within the supported calendar range.', 400);
+  const currentStart = manilaBoundary(from), currentEnd = manilaBoundary(nextDay);
+  const previousStart = new Date(currentStart.getTime() - dayCount * reportDayMs);
+  const [dailyRows, channelRows, productRows] = await Promise.all([
+    pool.execute(`SELECT DATE(DATE_ADD(o.paid_at, INTERVAL 8 HOUR)) AS sales_day,
+      COUNT(*) AS paid_orders,
+      COALESCE(SUM(o.total_cents),0) AS total_cents,
+      COALESCE(SUM((SELECT COALESCE(SUM(i.quantity),0) FROM tf_order_items i WHERE i.order_id=o.id)),0) AS drinks_sold
+      FROM tf_orders o
+      WHERE o.paid_at>=? AND o.paid_at<?
+      GROUP BY DATE(DATE_ADD(o.paid_at, INTERVAL 8 HOUR))
+      ORDER BY sales_day`, [previousStart, currentEnd]),
+    pool.execute(`SELECT o.source, COUNT(*) AS paid_orders,
+      COALESCE(SUM(o.total_cents),0) AS total_cents,
+      COALESCE(SUM((SELECT COALESCE(SUM(i.quantity),0) FROM tf_order_items i WHERE i.order_id=o.id)),0) AS drinks_sold
+      FROM tf_orders o
+      WHERE o.paid_at>=? AND o.paid_at<?
+      GROUP BY o.source`, [currentStart, currentEnd]),
+    pool.execute(`SELECT i.product_name, SUM(i.quantity) AS drinks_sold,
+      COALESCE(SUM(i.quantity*i.unit_cents),0) AS sales_cents
+      FROM tf_order_items i JOIN tf_orders o ON o.id=i.order_id
+      WHERE o.paid_at>=? AND o.paid_at<?
+      GROUP BY i.product_name
+      ORDER BY drinks_sold DESC, sales_cents DESC, i.product_name
+      LIMIT 5`, [currentStart, currentEnd]),
+  ]);
+  const byDay = new Map(dailyRows[0].map(row => {
+    const day = row.sales_day instanceof Date ? row.sales_day.toISOString().slice(0, 10) : String(row.sales_day).slice(0, 10);
+    return [day, safeSalesTotals({
+      paid_orders: Number(row.paid_orders),
+      total_cents: Number(row.total_cents),
+      drinks_sold: Number(row.drinks_sold),
+    })];
+  }));
+  const daysFor = (startDay, count) => Array.from({ length: count }, (_, index) => {
+    const day = shiftDateKey(startDay, index);
+    const date = new Date(`${day}T00:00:00Z`);
+    return {
+      day,
+      label: new Intl.DateTimeFormat('en-PH', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(date),
+      ...(byDay.get(day) || emptySales()),
+    };
+  });
+  const days = daysFor(from, dayCount);
+  const previousDays = daysFor(previousStartDay, dayCount);
+  const sumDays = records => safeSalesTotals(records.reduce((sum, day) => ({
+    paid_orders: sum.paid_orders + day.paid_orders,
+    total_cents: sum.total_cents + day.total_cents,
+    drinks_sold: sum.drinks_sold + day.drinks_sold,
+  }), emptySales()));
+  const totals = sumDays(days), previousTotals = sumDays(previousDays);
+  const percentChange = (current, previous) => previous ? Math.round((current - previous) / previous * 1000) / 10 : current ? null : 0;
+  const channels = [
+    { source: 'web', label: 'Website', ...emptySales() },
+    { source: 'cashier', label: 'Walk-in', ...emptySales() },
+  ];
+  for (const row of channelRows[0]) {
+    const channel = channels.find(item => item.source === row.source);
+    if (channel) Object.assign(channel, safeSalesTotals({
+      paid_orders: Number(row.paid_orders),
+      total_cents: Number(row.total_cents),
+      drinks_sold: Number(row.drinks_sold),
+    }));
+  }
+  const topProducts = productRows[0].map(row => {
+    const drinksSold = Number(row.drinks_sold), salesCents = Number(row.sales_cents);
+    requireValue(Number.isSafeInteger(drinksSold) && drinksSold >= 0 && Number.isSafeInteger(salesCents) && salesCents >= 0,
+      'Product sales are outside the supported range.', 500);
+    return { product_name: row.product_name, drinks_sold: drinksSold, sales_cents: salesCents };
+  });
+  const previous = {
+    start_day: previousDays[0].day,
+    end_day: previousDays[previousDays.length - 1].day,
+    ...previousTotals,
+  };
+  return {
+    start_day: from,
+    end_day: to,
+    day_count: dayCount,
+    days,
+    ...totals,
+    previous,
+    revenue_change_pct: percentChange(totals.total_cents, previousTotals.total_cents),
+    orders_change_pct: percentChange(totals.paid_orders, previousTotals.paid_orders),
+    drinks_change_pct: percentChange(totals.drinks_sold, previousTotals.drinks_sold),
+    channels,
+    top_products: topProducts,
+    start_at: currentStart,
+    end_at: currentEnd,
+  };
+}
+
+export async function dashboardOperations(startAt, endAt) {
+  requireValue(startAt instanceof Date && endAt instanceof Date && startAt < endAt,
+    'Choose a valid report period.', 400);
+  const [[performance]] = await pool.execute(`SELECT COUNT(*) AS ready_orders,
+    AVG(TIMESTAMPDIFF(SECOND,o.paid_at,e.created_at)) AS average_ready_seconds
+    FROM tf_orders o JOIN tf_order_events e ON e.order_id=o.id AND e.type='ready'
+    WHERE o.paid_at>=? AND o.paid_at<?`, [startAt, endAt]);
+  const [overdueRows] = await pool.execute(`SELECT CONCAT('BB-',LPAD(id,5,'0')) AS code, customer_name, status,
+    TIMESTAMPDIFF(MINUTE,paid_at,UTC_TIMESTAMP()) AS wait_minutes
+    FROM tf_orders
+    WHERE status IN ('queued','preparing') AND paid_at<=UTC_TIMESTAMP()-INTERVAL 15 MINUTE
+    ORDER BY paid_at,id LIMIT 8`);
+  const readyOrders = Number(performance.ready_orders);
+  const averageReadySeconds = performance.average_ready_seconds === null ? null : Number(performance.average_ready_seconds);
+  requireValue(Number.isSafeInteger(readyOrders) && readyOrders >= 0
+    && (averageReadySeconds === null || Number.isFinite(averageReadySeconds) && averageReadySeconds >= 0),
+  'Kitchen performance metrics are outside the supported range.', 500);
+  return {
+    ready_orders: readyOrders,
+    average_ready_seconds: averageReadySeconds,
+    overdue_orders: overdueRows.map(row => ({
+      code: row.code,
+      customer_name: row.customer_name,
+      status: row.status,
+      wait_minutes: Number(row.wait_minutes),
+    })),
+  };
+}
+
+export async function inventoryRisks() {
+  const [rows] = await pool.query(`SELECT i.id, i.name, i.unit, i.stock_milli, i.low_milli,
+    COALESCE(SUM(-sm.delta_milli),0) AS order_use_milli
+    FROM tf_ingredients i
+    LEFT JOIN tf_stock_movements sm ON sm.ingredient_id=i.id AND sm.order_id IS NOT NULL
+      AND sm.delta_milli<0 AND sm.created_at>=UTC_TIMESTAMP()-INTERVAL 30 DAY
+    GROUP BY i.id,i.name,i.unit,i.stock_milli,i.low_milli
+    ORDER BY i.name`);
+  const risks = [];
+  for (const row of rows) {
+    const stockMilli = Number(row.stock_milli), lowMilli = Number(row.low_milli), orderUseMilli = Number(row.order_use_milli);
+    requireValue([stockMilli, lowMilli, orderUseMilli].every(value => Number.isSafeInteger(value) && value >= 0),
+      'Inventory values are outside the supported range.', 500);
+    const averageDailyUseMilli = orderUseMilli / 30;
+    const daysRemaining = averageDailyUseMilli > 0 ? stockMilli / averageDailyUseMilli : null;
+    if (stockMilli <= lowMilli || daysRemaining !== null && daysRemaining <= 7) {
+      risks.push({
+        id: Number(row.id),
+        name: row.name,
+        unit: row.unit,
+        stock_milli: stockMilli,
+        low_milli: lowMilli,
+        order_use_milli: orderUseMilli,
+        days_remaining: daysRemaining === null ? null : Math.round(daysRemaining * 10) / 10,
+        below_low: stockMilli <= lowMilli,
+      });
+    }
+  }
+  risks.sort((a, b) => Number(b.below_low) - Number(a.below_low)
+    || (a.days_remaining ?? Number.POSITIVE_INFINITY) - (b.days_remaining ?? Number.POSITIVE_INFINITY));
+  return risks;
+}
+
 export function deviceOrder(order) {
   // mysql2 reads DATETIME as UTC (config.mysql.timezone). Send an absolute
   // payment time so terminal restarts and reconnects do not reset waiting time.

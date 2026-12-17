@@ -1,3 +1,4 @@
 <%- include('partials/header',{title}) %>
 <section class="empty-state"><p class="eyebrow">REQUEST <%= status %></p><h1>Let’s check that.</h1><p role="alert"><%= message %></p><button type="button" class="button" data-back>Go back</button><a class="back-link" href="/">Return to the menu</a></section>
+<% if (typeof debug !== 'undefined' && debug) { %><details class="error-debug"><summary>Developer details</summary><p>Path: <code><%= debug.path %></code></p><p>Error: <code><%= debug.message %></code></p><% if (debug.code) { %><p>Code: <code><%= debug.code %></code></p><% } %></details><% } %>
 <%- include('partials/footer') %>
