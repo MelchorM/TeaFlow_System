@@ -17,6 +17,7 @@ import { equalSecret, passwordHash, regenerate, save, verifyPassword } from './s
 import { catalog } from './catalog.js';
 import { deviceLogin, deviceLogout, optionalDeviceOperator } from './device-auth.js';
 import { cancelUnpaidOrder, confirmPayment, createOrder, dailySummary, dashboardOperations, deviceOrder, exportOrderHistory, getOrder, inventoryRisks, listOrders, loyaltyRewardPoints, loyaltySummary, lowStock, orderHistory, paidEventId, quote, salesReport, updateStatus, validateLines } from './orders.js';
+import { activeCashierShift, cashierShiftPageData, closeCashierShift, openCashierShift } from './shifts.js';
 
 const deployedFrontendRoot = path.join(backendRoot, 'frontend');
 const frontendRoot = fsSync.existsSync(path.join(deployedFrontendRoot, 'views'))
@@ -26,6 +27,13 @@ const deployedSharedRoot = path.join(backendRoot, 'shared');
 const sharedRoot = fsSync.existsSync(deployedSharedRoot)
   ? deployedSharedRoot
   : root;
+const cashCents = value => {
+  requireValue(typeof value === 'string' && /^\d{1,8}(?:\.\d{1,2})?$/.test(value), 'Enter a valid cash amount.');
+  const [whole, fraction = ''] = value.split('.');
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  requireValue(Number.isSafeInteger(cents), 'Enter a valid cash amount.');
+  return cents;
+};
 
 async function saveMenuImage(upload) {
   requireValue(upload?.filepath, 'Choose a JPG, PNG, or WebP image.');
@@ -246,7 +254,7 @@ export function createApp() {
   });
   app.post('/api/iot/orders/:id/pay', async (req, res) => {
     requireValue(req.deviceRole === 'cashier', 'Only the cashier device can confirm payment.', 403);
-    res.json(deviceOrder(await confirmPayment(req.params.id, req.operator?.id ?? null)));
+    res.json(deviceOrder(await confirmPayment(req.params.id, req.operator?.id ?? null, req.body.payment_method || 'cash')));
   });
   app.post('/api/iot/orders/:id/status', async (req, res) => {
     const order = await updateStatus(req.params.id, req.body.status, req.deviceRole);
@@ -629,6 +637,30 @@ export function createApp() {
   });
 
   app.get('/staff', roles('admin', 'cashier', 'kitchen'), (req, res) => res.redirect(req.user.role === 'kitchen' ? '/staff/kitchen' : '/staff/overview'));
+  app.get('/staff/shifts', roles('admin', 'cashier'), async (req, res) => {
+    res.set('Cache-Control', 'no-store').render('shifts', { title: 'Cashier shifts', ...(await cashierShiftPageData(req.user)) });
+  });
+  app.post('/staff/shifts/open', roles('admin', 'cashier'), async (req, res) => {
+    await openCashierShift(req.user.id, cashCents(req.body.opening_cash));
+    flash(req, 'Cashier shift opened. Cash and GCash payments will be included in this shift.');
+    res.redirect('/staff/shifts');
+  });
+  app.post('/staff/shifts/:id/close', roles('admin', 'cashier'), async (req, res) => {
+    const note = req.body.closing_note ?? '';
+    requireValue(typeof note === 'string', 'Enter a valid closing note.');
+    const result = await closeCashierShift({
+      shiftId: id(req.params.id),
+      userId: req.user.id,
+      role: req.user.role,
+      countedCashCents: cashCents(req.body.counted_cash),
+      note,
+    });
+    const difference = result.variance_cents === 0
+      ? 'till balances exactly.'
+      : `cash variance: ${result.variance_cents > 0 ? '+' : '-'}₱${(Math.abs(result.variance_cents) / 100).toFixed(2)}.`;
+    flash(req, `Shift closed; ${difference}`);
+    res.redirect('/staff/shifts');
+  });
   app.get('/staff/accounts', roles('admin'), async (req, res) => {
     const [accounts] = await pool.query(`SELECT id,name,email,role,active,created_at FROM tf_users
       WHERE role IN ('admin','cashier','kitchen') ORDER BY role,name,email`);
@@ -654,6 +686,9 @@ export function createApp() {
       requireValue(actor, 'Your admin access is no longer active.', 403);
       const [[account]] = await db.execute('SELECT id,role,active FROM tf_users WHERE id=? FOR UPDATE', [accountId]);
       requireValue(account && staffRoles.includes(account.role), 'Staff account not found.', 404);
+      const [[openShift]] = await db.execute('SELECT id FROM tf_cashier_shifts WHERE opened_by=? AND closed_at IS NULL FOR UPDATE', [accountId]);
+      requireValue(!openShift || (active && role === account.role),
+        'Close this staff member’s cashier shift before deactivating the account or changing its role.', 409);
       if (account.role === 'admin' && account.active && (!active || role !== 'admin')) {
         requireValue(activeAdmins.length > 1, 'At least one active admin account must remain.', 409);
       }
@@ -697,8 +732,9 @@ export function createApp() {
         EXISTS(SELECT 1 FROM tf_stock_movements WHERE user_id=?) OR
         EXISTS(SELECT 1 FROM tf_user_favorites WHERE user_id=?) OR
         EXISTS(SELECT 1 FROM tf_loyalty_ledger WHERE user_id=?) OR
-        EXISTS(SELECT 1 FROM tf_customer_feedback WHERE user_id=?) AS has_references`,
-      [accountId, accountId, `user:${accountId}`, accountId, accountId, accountId, accountId]);
+        EXISTS(SELECT 1 FROM tf_customer_feedback WHERE user_id=?) OR
+        EXISTS(SELECT 1 FROM tf_cashier_shifts WHERE opened_by=? OR closed_by=?) AS has_references`,
+      [accountId, accountId, `user:${accountId}`, accountId, accountId, accountId, accountId, accountId, accountId]);
       requireValue(Number(references.has_references) === 0,
         'This account has order, stock, or other history and cannot be permanently deleted. Deactivate it instead.', 409);
       await revokeUserSessions(db, accountId);
@@ -762,6 +798,7 @@ export function createApp() {
   });
   app.get('/staff/orders', roles('admin', 'cashier'), async (req, res) => {
     const history = req.query.history === '1', filters = history ? historyFilters(req.query) : { search: '', from: '', to: '' };
+    const currentShift = await activeCashierShift();
     const pageSize = 12;
     const requestedPage = Number(req.query.page);
     let orders = [], total = 0, page = 1;
@@ -771,11 +808,11 @@ export function createApp() {
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
       page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? Math.min(requestedPage, totalPages) : 1;
       orders = page === 1 ? firstPage.orders : (await orderHistory({ ...filters, offset: (page - 1) * pageSize, limit: pageSize })).orders;
-      res.render('orders', { title: 'Cashier orders', orders, history, customerView: false, low: await lowStock(), filters, page, total, totalPages });
+      res.render('orders', { title: 'Cashier orders', orders, history, currentShift, customerView: false, low: await lowStock(), filters, page, total, totalPages });
       return;
     }
     orders = await listOrders();
-    res.render('orders', { title: 'Cashier orders', orders, history, customerView: false, low: await lowStock(), filters, page, total, totalPages: 1 });
+    res.render('orders', { title: 'Cashier orders', orders, history, currentShift, customerView: false, low: await lowStock(), filters, page, total, totalPages: 1 });
   });
   app.get('/staff/orders/export.csv', roles('admin', 'cashier'), async (req, res) => {
     const orders = await exportOrderHistory(historyFilters(req.query));
@@ -791,7 +828,10 @@ export function createApp() {
   });
   app.post('/staff/walk-in', roles('admin', 'cashier'), (req, res) => { req.session.walkIn = true; flash(req, 'Walk-in order started. Choose drinks, then check out.'); res.redirect('/menu'); });
   app.post('/staff/orders/:id/pay', roles('admin', 'cashier'), async (req, res) => {
-    await confirmPayment(req.params.id, req.user.id); flash(req, 'Payment confirmed. The order is in the kitchen queue.'); res.redirect('/staff/orders');
+    requireValue(['cash', 'gcash'].includes(req.body.payment_method), 'Choose Cash or GCash as the payment method.');
+    await confirmPayment(req.params.id, req.user.id, req.body.payment_method);
+    flash(req, `Payment recorded as ${req.body.payment_method === 'cash' ? 'Cash' : 'GCash'}. The order is in the kitchen queue.`);
+    res.redirect('/staff/orders');
   });
   app.post('/staff/orders/:id/status', roles('admin', 'cashier', 'kitchen'), async (req, res) => {
     await updateStatus(req.params.id, req.body.status, req.user.role); flash(req, 'Order status updated.');

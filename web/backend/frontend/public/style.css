@@ -350,6 +350,16 @@ h3 { margin: 0 0 10px; font-size: 16px; line-height: 1.35; font-weight: 680; }
 .staff-account-status { padding: 5px 9px; border-radius: 999px; background: #eaf2e6; color: #47744f; font-size: 10px; font-weight: 700; white-space: nowrap; }
 .staff-account-status.inactive { background: #f7e9e4; color: #a7523e; }
 .staff-account-reset { padding-top: 13px; border-top: 1px solid var(--line); }
+.shift-current, .shift-open-panel { margin: 18px 0 25px; }
+.shift-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 20px 0; }
+.shift-summary-grid article { display: grid; gap: 5px; padding: 15px; border: 1px solid var(--line); border-radius: 12px; background: #fffaf4; }
+.shift-summary-grid span, .shift-summary-grid small, .shift-state { color: var(--muted); font-size: 10px; }
+.shift-summary-grid strong { font-size: 19px; }
+.shift-close-form { max-width: 760px; padding-top: 15px; border-top: 1px solid var(--line); }
+.shift-history-table td { min-width: 105px; }
+.shift-history-table td:first-child { min-width: 175px; }
+.shift-state { display: block; margin-top: 4px; }
+.shift-open-panel .inline-form label { max-width: 320px; }
 .management-search { display: grid; max-width: 420px; gap: 6px; margin: 14px 0; color: var(--muted); font-size: 11px; font-weight: 650; }
 .management-section h2 { font-size: 26px; }
 .table { --bs-table-bg: transparent; width: 100%; font-size: 11px; }
@@ -453,6 +463,7 @@ button, a, input, select, summary { -webkit-tap-highlight-color: transparent; }
 }
 @media (max-width: 750px) {
   .staff-account-create, .staff-account-list { grid-template-columns: 1fr; }
+  .shift-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .shell { padding-right: 20px; padding-left: 20px; }
   .topbar { position: relative; }
   .topbar-inner { min-height: 72px; flex-wrap: wrap; gap: 11px; padding-top: 12px; padding-bottom: 12px; }

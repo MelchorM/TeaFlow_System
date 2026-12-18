@@ -30,6 +30,7 @@ bool cashierAwake = false;
 int page = 0, productIndex = 0, variantIndex = 0, sugar = 100, iceIndex = 2, quantity = 1;
 int addonPage = 0, addonIds[4] = {}, addonCount = 0, selectedOrderId = 0, itemPage = 0;
 bool confirmPay = true;
+bool paymentGcash = false;
 enum View { MENU, CUSTOMIZE, CART, ORDERS, READY_ORDERS, DETAILS, UI_STATUS, SUMMARY, CONFIRM, NETWORK, NETWORK_SCAN, KEYBOARD };
 View view = MENU;
 const char* iceNames[] = {"none", "light", "regular"};
@@ -358,6 +359,10 @@ void render() {
         TeaFlowTheme::check(screen.gfx, 53, 220, UI_GREEN);
         textAt(112, 202, confirmPay ? "Check payment" : "Confirm handover", UI_INK, 3, 35);
         textAt(112, 247, confirmPay ? "Payment received? This sends the order to the kitchen." : "Only confirm after the customer receives every drink.", UI_GRAY, 1, 106);
+        if (confirmPay) {
+          button(32, 16, 270, 376, 40, "Cash", true, !paymentGcash);
+          button(33, 408, 270, 376, 40, "GCash", true, paymentGcash);
+        }
         button(28, 16, 330, 300, 62, "Back");
         button(29, 332, 330, 452, 62, confirmPay ? "Payment checked - confirm" : "Handover done - confirm", fresh());
       }
@@ -524,10 +529,12 @@ void act(int id) {
     if (refreshState()) {
       JsonObject order = findOrder(selectedOrderId);
       if (!order.isNull() && (order["status"] == "unpaid" || order["status"] == "ready")) {
-        confirmPay = order["status"] == "unpaid"; view = CONFIRM;
+        confirmPay = order["status"] == "unpaid"; paymentGcash = false; view = CONFIRM;
       } else message = "Order changed. Review its current status.";
     }
   } else if (id == 28) view = DETAILS;
+  else if (id == 32 && view == CONFIRM && confirmPay) paymentGcash = false;
+  else if (id == 33 && view == CONFIRM && confirmPay) paymentGcash = true;
   else if (id == 29) {
     if (refreshState()) {
       JsonObject order = findOrder(selectedOrderId);
@@ -536,7 +543,7 @@ void act(int id) {
         message = "Confirming action with server..."; render();
         JsonDocument result(&jsonRam);
         String path = "/orders/" + String(selectedOrderId) + (confirmPay ? "/pay" : "/status");
-        bool ok = api.post(path, confirmPay ? "{}" : "{\"status\":\"completed\"}", result);
+        bool ok = api.post(path, confirmPay ? (paymentGcash ? "{\"payment_method\":\"gcash\"}" : "{\"payment_method\":\"cash\"}") : "{\"status\":\"completed\"}", result);
         if (ok && (result["id"].as<int>() != selectedOrderId || (confirmPay ? !result["paid"].as<bool>() : result["status"] != "completed"))) {
           ok = false; api.error = "Invalid acknowledgement - action not confirmed.";
         }

@@ -1,0 +1,60 @@
+<%- include('partials/header', {title}) %>
+<div class="page-heading"><p class="eyebrow">CASHIER WORKSPACE</p><h1>Cashier shifts</h1><p>Open one shared register shift for the cashier and touchscreen. Record each payment as cash or GCash, then reconcile the drawer when closing.</p></div>
+
+<% if (activeShift) { %>
+  <section class="panel shift-current">
+    <div class="section-heading"><div><p class="eyebrow">REGISTER OPEN</p><h2>Shift opened by <%= activeShift.opened_by_name %></h2><p class="muted">Started <%= when(activeShift.opened_at) %>. The cashier terminal uses this open shift.</p></div><span class="staff-account-status">Open</span></div>
+    <div class="shift-summary-grid">
+      <article><span>Opening cash</span><strong><%= money(activeShift.opening_cash_cents) %></strong></article>
+      <article><span>Cash sales</span><strong><%= money(activeShift.cash_sales_cents) %></strong></article>
+      <article><span>GCash sales</span><strong><%= money(activeShift.gcash_sales_cents) %></strong></article>
+      <article><span>Expected drawer cash</span><strong><%= money(activeShift.expected_cash_cents) %></strong><small>Opening cash + cash sales</small></article>
+    </div>
+    <p class="muted"><%= activeShift.paid_orders %> paid order<%= activeShift.paid_orders === 1 ? '' : 's' %> in this shift. GCash is recorded separately and is not included in the drawer cash target.</p>
+    <% if (canClose) { %>
+      <form method="post" action="/staff/shifts/<%= activeShift.id %>/close" class="stack-form shift-close-form" data-confirm="Close the register shift and record the counted drawer cash?">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <div class="field-pair">
+          <label>Counted drawer cash (PHP)<input class="form-control" type="number" name="counted_cash" min="0" max="99999999.99" step="0.01" required></label>
+          <label>Closing note (optional)<input class="form-control" name="closing_note" maxlength="500" placeholder="Explain any cash difference"></label>
+        </div>
+        <button class="button" type="submit">Close shift and reconcile</button>
+      </form>
+    <% } else { %>
+      <p class="notice info">Only the staff member who opened this shift or an admin can close it.</p>
+    <% } %>
+  </section>
+<% } else { %>
+  <section class="panel management-section shift-open-panel">
+    <p class="eyebrow">REGISTER CLOSED</p><h2>Open a cashier shift</h2>
+    <p class="muted">Enter the cash float in the drawer before service. There can only be one active register shift at a time.</p>
+    <form method="post" action="/staff/shifts/open" class="inline-form">
+      <input type="hidden" name="_csrf" value="<%= csrf %>">
+      <label>Opening cash (PHP)<input class="form-control" type="number" name="opening_cash" min="0" max="99999999.99" step="0.01" value="0.00" required></label>
+      <button class="button" type="submit">Open register shift</button>
+    </form>
+  </section>
+<% } %>
+
+<section class="panel management-section">
+  <div class="section-heading"><div><p class="eyebrow">RECONCILIATION HISTORY</p><h2>Recent shifts</h2></div><span class="muted"><%= history.length %> shown</span></div>
+  <% if (history.length) { %>
+    <div class="table-responsive"><table class="table shift-history-table">
+      <thead><tr><th>Opened</th><th>Cashier</th><th>Cash sales</th><th>GCash</th><th>Expected cash</th><th>Counted cash</th><th>Variance</th></tr></thead>
+      <tbody>
+        <% for (const shift of history) { %>
+          <tr>
+            <td><%= when(shift.opened_at) %><small class="shift-state"><%= shift.closed_at ? `Closed ${when(shift.closed_at)}` : 'Open' %></small></td>
+            <td><%= shift.opened_by_name %></td>
+            <td><%= money(shift.cash_sales_cents) %></td>
+            <td><%= money(shift.gcash_sales_cents) %></td>
+            <td><%= money(shift.expected_cash_cents) %></td>
+            <td><%= shift.counted_cash_cents === null ? '—' : money(shift.counted_cash_cents) %></td>
+            <td><%= shift.variance_cents === null ? '—' : shift.variance_cents > 0 ? `+${money(shift.variance_cents)}` : shift.variance_cents < 0 ? `-${money(Math.abs(shift.variance_cents))}` : money(0) %></td>
+          </tr>
+        <% } %>
+      </tbody>
+    </table></div>
+  <% } else { %><p class="muted">No cashier shifts have been recorded yet.</p><% } %>
+</section>
+<%- include('partials/footer') %>

@@ -134,13 +134,20 @@ export async function createOrder(data, actor, source, customerId = null) {
   }
 }
 
-export async function confirmPayment(orderId, paidBy = null) {
+export async function confirmPayment(orderId, paidBy = null, paymentMethod = null) {
   await transaction(async db => {
     const [orders] = await db.execute('SELECT * FROM tf_orders WHERE id=? FOR UPDATE', [id(orderId)]);
     requireValue(orders.length, 'Order not found.', 404);
     const order = orders[0];
     if (order.paid_at) return;
     requireValue(order.status === 'unpaid', 'This order cannot be paid.', 409);
+    let shiftId = null;
+    if (paymentMethod !== null) {
+      requireValue(['cash', 'gcash'].includes(paymentMethod), 'Choose Cash or GCash as the payment method.');
+      const [[shift]] = await db.execute('SELECT id FROM tf_cashier_shifts WHERE closed_at IS NULL FOR UPDATE');
+      requireValue(shift, 'Open the cashier shift before confirming payment.', 409);
+      shiftId = shift.id;
+    }
     const [needs] = await db.execute('SELECT * FROM tf_requirements WHERE order_id=? ORDER BY ingredient_id', [order.id]);
     requireValue(needs.length, 'This order has no ingredient requirements.', 409);
     const locked = [];
@@ -170,7 +177,8 @@ export async function confirmPayment(orderId, paidBy = null) {
         }
       }
     }
-    await db.execute("UPDATE tf_orders SET status='queued',paid_at=UTC_TIMESTAMP(),paid_by=? WHERE id=?", [paidBy, order.id]);
+    await db.execute("UPDATE tf_orders SET status='queued',paid_at=UTC_TIMESTAMP(),paid_by=?,shift_id=?,payment_method=? WHERE id=?",
+      [paidBy, shiftId, paymentMethod, order.id]);
     await db.execute("INSERT INTO tf_order_events (order_id,type) VALUES (?,'paid')", [order.id]);
   });
   return getOrder(orderId);

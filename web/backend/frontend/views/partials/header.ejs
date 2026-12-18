@@ -23,6 +23,7 @@
 <nav class="staff-nav shell" aria-label="Staff navigation">
   <% if (['admin','cashier'].includes(user.role)) { %><a href="/staff/overview">Overview</a><a href="/staff/orders">Orders</a><a href="/staff/inventory">Inventory</a><% } %>
   <% if (['admin','kitchen'].includes(user.role)) { %><a href="/staff/kitchen">Kitchen queue</a><% } %>
+  <% if (['admin','cashier'].includes(user.role)) { %><a href="/staff/shifts">Cashier shifts</a><% } %>
   <a href="/staff/devices">IoT status</a>
   <% if (['admin','cashier'].includes(user.role)) { %><a href="/staff/feedback">Customer feedback</a><% } %>
   <% if (user.role === 'admin') { %><a href="/staff/products">Products & recipes</a><a href="/staff/accounts">Staff accounts</a><% } %>

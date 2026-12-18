@@ -25,6 +25,24 @@ CREATE TABLE IF NOT EXISTS tf_users (
  password_hash VARCHAR(200) NOT NULL, role ENUM('customer','cashier','kitchen','admin') NOT NULL DEFAULT 'customer',
  active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS tf_cashier_shifts (
+ id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ opened_by INT UNSIGNED NOT NULL,
+ opened_at DATETIME NOT NULL,
+ opening_cash_cents BIGINT UNSIGNED NOT NULL,
+ closed_by INT UNSIGNED NULL,
+ closed_at DATETIME NULL,
+ counted_cash_cents BIGINT UNSIGNED NULL,
+ cash_sales_cents BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ gcash_sales_cents BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ variance_cents BIGINT NULL,
+ closing_note VARCHAR(500) NULL,
+ active_shift TINYINT GENERATED ALWAYS AS (CASE WHEN closed_at IS NULL THEN 1 ELSE NULL END) STORED,
+ UNIQUE KEY one_open_cashier_shift(active_shift),
+ INDEX(opened_by,opened_at),
+ FOREIGN KEY(opened_by) REFERENCES tf_users(id),
+ FOREIGN KEY(closed_by) REFERENCES tf_users(id)
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS tf_password_resets (
  email VARCHAR(190) PRIMARY KEY,
  user_id INT UNSIGNED NOT NULL,
@@ -71,9 +89,11 @@ CREATE TABLE IF NOT EXISTS tf_orders (
  tracking_token CHAR(36) NOT NULL UNIQUE, customer_id INT UNSIGNED NULL, customer_name VARCHAR(80) NOT NULL,
  actor VARCHAR(100) NOT NULL, source ENUM('web','cashier') NOT NULL,
  status ENUM('unpaid','queued','preparing','ready','completed','cancelled') NOT NULL DEFAULT 'unpaid',
- total_cents INT UNSIGNED NOT NULL, loyalty_points_used INT UNSIGNED NOT NULL DEFAULT 0, paid_by INT UNSIGNED NULL, paid_at DATETIME NULL,
+ total_cents INT UNSIGNED NOT NULL, loyalty_points_used INT UNSIGNED NOT NULL DEFAULT 0, paid_by INT UNSIGNED NULL,
+ shift_id INT UNSIGNED NULL, payment_method ENUM('cash','gcash') NULL, paid_at DATETIME NULL,
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY(customer_id) REFERENCES tf_users(id), FOREIGN KEY(paid_by) REFERENCES tf_users(id), INDEX(status)
+ FOREIGN KEY(customer_id) REFERENCES tf_users(id), FOREIGN KEY(paid_by) REFERENCES tf_users(id),
+ FOREIGN KEY(shift_id) REFERENCES tf_cashier_shifts(id), INDEX(status), INDEX idx_tf_orders_shift_payment(shift_id,payment_method)
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS tf_loyalty_ledger (
  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

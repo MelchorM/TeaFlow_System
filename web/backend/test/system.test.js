@@ -22,6 +22,7 @@ const { config } = await import('../src/config.js');
 const { createApp } = await import('../src/app.js');
 const { passwordHash, verifyPassword } = await import('../src/security.js');
 const { createOrder, confirmPayment, dailySummary, dashboardOperations, inventoryRisks, loyaltyRewardPoints, loyaltySummary, salesReport, updateStatus } = await import('../src/orders.js');
+const { activeCashierShift, openCashierShift } = await import('../src/shifts.js');
 const app = createApp();
 const agents = {};
 let variant, secondVariant, ingredientId, addon;
@@ -73,6 +74,7 @@ before(async () => {
   const terminal = await terminalLogin();
   assert.equal(terminal.status, 200);
   deviceToken = terminal.body.token;
+  await openCashierShift((await pool.execute("SELECT id FROM tf_users WHERE email='cashier@tests.local'"))[0][0].id, 50000);
 });
 
 after(async () => {
@@ -265,10 +267,62 @@ test('overview kitchen timing and inventory runway use recorded operational data
 });
 
 test('all staff pages render for the owner', async () => {
-  for (const route of ['/staff/overview', '/staff/orders', '/staff/kitchen', '/staff/inventory', '/staff/products', '/staff/devices', '/staff/accounts']) {
+  for (const route of ['/staff/overview', '/staff/orders', '/staff/kitchen', '/staff/inventory', '/staff/products', '/staff/devices', '/staff/accounts', '/staff/shifts']) {
     const result = await agents.admin.get(route);
     assert.equal(result.status, 200, route);
   }
+});
+
+test('cashier shifts reconcile cash and GCash sales from staff and terminal payments', async () => {
+  assert.equal((await agents.kitchen.get('/staff/shifts')).status, 403);
+  const initialShift = await activeCashierShift();
+  assert.ok(initialShift);
+  assert.equal(initialShift.opening_cash_cents, 50000);
+  const shiftsPage = await agents.cashier.get('/staff/shifts');
+  assert.equal(shiftsPage.status, 200);
+  assert.match(shiftsPage.text, /Expected drawer cash/);
+  assert.equal((await post(agents.admin, '/staff/shifts/open', { opening_cash: '100.00' }, '/staff/shifts')).status, 409);
+
+  const webOrder = await createOrder(orderData(), `shift-web:${randomUUID()}`, 'cashier');
+  const webPayment = await post(agents.cashier, `/staff/orders/${webOrder.id}/pay`, { payment_method: 'gcash' }, '/staff/orders');
+  assert.equal(webPayment.status, 302);
+  const [[savedWebPayment]] = await pool.execute('SELECT shift_id,payment_method FROM tf_orders WHERE id=?', [webOrder.id]);
+  assert.equal(Number(savedWebPayment.shift_id), Number(initialShift.id));
+  assert.equal(savedWebPayment.payment_method, 'gcash');
+
+  const terminalOrder = await createOrder(orderData(), `shift-device:${randomUUID()}`, 'cashier');
+  const terminalPayment = await request(app).post(`/api/iot/orders/${terminalOrder.id}/pay`)
+    .set('X-Device-Key', config.cashierKey).set('X-Operator-Token', deviceToken).send({ payment_method: 'cash' });
+  assert.equal(terminalPayment.status, 200);
+  const [[savedTerminalPayment]] = await pool.execute('SELECT shift_id,payment_method FROM tf_orders WHERE id=?', [terminalOrder.id]);
+  assert.equal(Number(savedTerminalPayment.shift_id), Number(initialShift.id));
+  assert.equal(savedTerminalPayment.payment_method, 'cash');
+
+  const [[totals]] = await pool.execute(`SELECT
+    SUM(CASE WHEN payment_method='cash' THEN total_cents ELSE 0 END) AS cash_sales,
+    SUM(CASE WHEN payment_method='gcash' THEN total_cents ELSE 0 END) AS gcash_sales
+    FROM tf_orders WHERE shift_id=?`, [initialShift.id]);
+  const countedCash = Number(initialShift.opening_cash_cents) + Number(totals.cash_sales) - 125;
+  const close = await post(agents.cashier, `/staff/shifts/${initialShift.id}/close`, {
+    counted_cash: (countedCash / 100).toFixed(2), closing_note: 'Counted drawer after service',
+  }, '/staff/shifts');
+  assert.equal(close.status, 302);
+  const [[closed]] = await pool.execute('SELECT closed_by,opening_cash_cents,counted_cash_cents,cash_sales_cents,gcash_sales_cents,variance_cents,closing_note FROM tf_cashier_shifts WHERE id=?', [initialShift.id]);
+  assert.equal(Number(closed.opening_cash_cents) + Number(closed.cash_sales_cents) + Number(closed.variance_cents), Number(closed.counted_cash_cents));
+  assert.equal(Number(closed.gcash_sales_cents), Number(totals.gcash_sales));
+  assert.equal(Number(closed.variance_cents), -125);
+  assert.equal(closed.closing_note, 'Counted drawer after service');
+
+  const unpaid = await createOrder(orderData(), `shift-closed:${randomUUID()}`, 'cashier');
+  const rejectedPayment = await request(app).post(`/api/iot/orders/${unpaid.id}/pay`)
+    .set('X-Device-Key', config.cashierKey).send({ payment_method: 'cash' });
+  assert.equal(rejectedPayment.status, 409);
+
+  const openNew = await post(agents.admin, '/staff/shifts/open', { opening_cash: '100.50' }, '/staff/shifts');
+  assert.equal(openNew.status, 302);
+  const [[nextShift]] = await pool.query('SELECT id,opened_by,opening_cash_cents FROM tf_cashier_shifts WHERE closed_at IS NULL');
+  assert.equal(Number(nextShift.opened_by), Number((await pool.execute("SELECT id FROM tf_users WHERE email='admin@tests.local'"))[0][0].id));
+  assert.equal(Number(nextShift.opening_cash_cents), 10050);
 });
 
 test('admins can create, update, reset, and deactivate staff accounts', async () => {

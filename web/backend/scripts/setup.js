@@ -24,6 +24,16 @@ try {
   for (const statement of schema.split(';').map(s => s.trim()).filter(Boolean)) await db.query(statement);
   const [userActiveColumns] = await db.query("SHOW COLUMNS FROM tf_users LIKE 'active'");
   if (!userActiveColumns.length) await db.query('ALTER TABLE tf_users ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE AFTER role');
+  const [shiftColumns] = await db.query("SHOW COLUMNS FROM tf_orders LIKE 'shift_id'");
+  if (!shiftColumns.length) await db.query("ALTER TABLE tf_orders ADD COLUMN shift_id INT UNSIGNED NULL AFTER paid_by");
+  const [paymentMethodColumns] = await db.query("SHOW COLUMNS FROM tf_orders LIKE 'payment_method'");
+  if (!paymentMethodColumns.length) await db.query("ALTER TABLE tf_orders ADD COLUMN payment_method ENUM('cash','gcash') NULL AFTER shift_id");
+  const [shiftIndex] = await db.query("SHOW INDEX FROM tf_orders WHERE Key_name='idx_tf_orders_shift_payment'");
+  if (!shiftIndex.length) await db.query('ALTER TABLE tf_orders ADD INDEX idx_tf_orders_shift_payment (shift_id,payment_method)');
+  const [shiftForeignKey] = await db.execute(`SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE
+    WHERE TABLE_SCHEMA=? AND TABLE_NAME='tf_orders' AND COLUMN_NAME='shift_id' AND REFERENCED_TABLE_NAME='tf_cashier_shifts'`,
+  [config.database]);
+  if (!shiftForeignKey.length) await db.query('ALTER TABLE tf_orders ADD CONSTRAINT fk_tf_orders_cashier_shift FOREIGN KEY (shift_id) REFERENCES tf_cashier_shifts(id)');
   const [recipeColumns] = await db.query("SHOW COLUMNS FROM tf_recipes LIKE 'option_basis'");
   if (!recipeColumns.length) await db.query("ALTER TABLE tf_recipes ADD COLUMN option_basis ENUM('fixed','sugar','ice') NOT NULL DEFAULT 'fixed'");
   const [orderVariantColumns] = await db.query("SHOW COLUMNS FROM tf_order_items LIKE 'variant_id'");
