@@ -1,12 +1,12 @@
 <%- include('partials/header', {title}) %>
-<div class="page-heading"><p class="eyebrow">THANK YOU FOR COMING BACK</p><h1>Loyalty rewards</h1><p>Earn points on account orders and redeem them for a free small drink.</p></div>
+<div class="page-heading"><p class="eyebrow">THANK YOU FOR COMING BACK</p><h1><svg class="loyalty-award-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M9 12 7 22l5-3 5 3-2-10"/><path d="m10 8 1.4 1.4L14.5 6"/></svg>Loyalty rewards</h1><p>Earn points on account orders and redeem them for a free small drink.</p></div>
 <section class="panel loyalty-balance">
   <p class="eyebrow">AVAILABLE POINTS</p>
   <strong><%= loyalty.available %></strong>
   <% if(loyalty.reserved) { %><p><%= loyalty.reserved %> points reserved on unpaid orders.</p><% } %>
   <p>Earn 1 point for every ₱10 paid on your signed-in account orders. Get one free small drink for <%= rewardPoints %> points.</p>
   <% const remaining= Math.max(0,rewardPoints-loyalty.available); %>
-  <% if(remaining) { %><p><%= remaining %> more point<%= remaining===1?'':'s' %> until your next free small drink.</p><% } else { %><p>Your free small drink reward is ready to use at checkout.</p><% } %>
+  <% if(remaining) { %><p><%= remaining %> more point<%= remaining===1?'':'s' %> until your next free small drink.</p><% } else { %><p class="loyalty-ready"><svg class="loyalty-award-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M9 12 7 22l5-3 5 3-2-10"/><path d="m10 8 1.4 1.4L14.5 6"/></svg><span>Your free small drink reward is ready to use at checkout.</span></p><% } %>
   <a class="button" href="/menu">Order a drink</a>
 </section>
 <section class="loyalty-history">

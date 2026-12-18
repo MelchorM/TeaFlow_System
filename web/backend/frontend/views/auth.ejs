@@ -1,7 +1,7 @@
 <%- include('partials/header', {title}) %>
 <section class="auth-layout"><div class="auth-copy"><p class="eyebrow">WELCOME TO BESTBREW</p><h1>A good day<br>starts with a sip.</h1><p>Save your order, follow its progress, and find your next favorite drink.</p></div>
 <div class="panel auth-panel"><h2><%= title %></h2><p class="muted"><%= mode==='register'?'Create your customer account to order online.':'Use your customer or staff account.' %></p>
-<form method="post" action="/<%= mode %>" class="stack-form"><input type="hidden" name="_csrf" value="<%= csrf %>">
+<form method="post" action="/<%= mode %>" class="stack-form" <% if(mode==='login') { %>data-login-form<% } %>><input type="hidden" name="_csrf" value="<%= csrf %>">
   <% if(returnTo) { %><input type="hidden" name="returnTo" value="<%= returnTo %>"><% } %>
   <% if(mode==='register') { %><label>Your name<input class="form-control" name="name" maxlength="80" autocomplete="name" required></label><% } %>
   <label>Email<input class="form-control" type="email" name="email" maxlength="190" autocomplete="username" required></label>
@@ -9,4 +9,5 @@
   <% if(mode==='register') { %><div class="password-field"><label for="auth-confirm-password">Confirm password</label><div class="password-input-wrap"><input id="auth-confirm-password" class="form-control" type="password" name="confirm_password" minlength="8" maxlength="128" autocomplete="new-password" required><button class="password-toggle" type="button" data-password-toggle aria-controls="auth-confirm-password" data-password-label="confirm password" aria-label="Show confirm password" aria-pressed="false">Show</button></div></div><% } %>
   <button class="button full" type="submit"><%= mode==='register'?'Create account':'Sign in' %></button>
 </form><% if(mode==='login') { %><p class="auth-alternate"><a href="/forgot-password">Forgot your password?</a></p><% } %><p class="auth-alternate"><%= mode==='register'?'Already have an account?':'New to BESTBREW?' %> <a href="/<%= mode==='register'?'login':'register' %>"><%= mode==='register'?'Sign in':'Create an account' %></a></p></div></section>
+<% if(mode==='login') { %><dialog class="auth-error-dialog" data-login-error-dialog aria-labelledby="login-error-title"><div class="auth-error-dialog-inner"><p class="eyebrow">SIGN-IN ERROR</p><h2 id="login-error-title">Unable to sign in</h2><p data-login-error-message role="alert"></p><button class="button full" type="button" data-login-error-close>Try again</button></div></dialog><% } %>
 <%- include('partials/footer') %>

@@ -437,11 +437,17 @@ export function createApp() {
   app.post('/login', authRate, async (req, res) => {
     requireValue(typeof req.body.email === 'string' && req.body.email.length <= 190 && typeof req.body.password === 'string' && req.body.password.length <= 128, 'Enter your email and password.');
     const [[user]] = await pool.execute('SELECT * FROM tf_users WHERE email=? AND active=TRUE', [req.body.email.trim().toLowerCase()]);
-    requireValue(user && await verifyPassword(req.body.password, user.password_hash), 'The email or password is incorrect.', 401);
+    if (!user || !(await verifyPassword(req.body.password, user.password_hash))) {
+      const error = 'The email or password is incorrect.';
+      if (req.accepts('json')) return res.status(401).json({ error });
+      requireValue(false, error, 401);
+    }
     const cart = req.session.cart || [];
     await regenerate(req.session);
     req.session.userId = user.id; req.session.cart = cart;
-    res.redirect(user.role === 'customer' ? safeReturnPath(req.body.returnTo) || '/' : user.role === 'kitchen' ? '/staff/kitchen' : '/staff/orders');
+    const redirectTo = user.role === 'customer' ? safeReturnPath(req.body.returnTo) || '/' : user.role === 'kitchen' ? '/staff/kitchen' : '/staff/orders';
+    if (req.accepts('json')) return res.json({ redirectTo });
+    res.redirect(redirectTo);
   });
   app.post('/logout', async (req, res) => {
     await new Promise((resolve, reject) => req.session.destroy(error => error ? reject(error) : resolve()));

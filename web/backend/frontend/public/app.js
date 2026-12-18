@@ -12,6 +12,52 @@ document.querySelectorAll('[data-password-toggle]').forEach(button => {
     button.setAttribute('aria-pressed', String(show));
   });
 });
+const loginForm = document.querySelector('[data-login-form]');
+const loginDialog = document.querySelector('[data-login-error-dialog]');
+const loginErrorMessage = document.querySelector('[data-login-error-message]');
+const showLoginError = message => {
+  if (!loginDialog || !loginErrorMessage || typeof loginDialog.showModal !== 'function') {
+    window.alert(message);
+    return;
+  }
+  loginErrorMessage.textContent = message;
+  if (!loginDialog.open) loginDialog.showModal();
+};
+loginForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (loginForm.dataset.submitting === 'true') return;
+  loginForm.dataset.submitting = 'true';
+  loginForm.setAttribute('aria-busy', 'true');
+  const submitButton = loginForm.querySelector('button[type="submit"]');
+  if (submitButton) submitButton.disabled = true;
+  try {
+    const response = await fetch(loginForm.action, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body: new URLSearchParams(new FormData(loginForm)),
+      credentials: 'same-origin',
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) {
+      showLoginError(result?.error || (response.status === 429
+        ? 'Too many sign-in attempts. Please wait before trying again.'
+        : 'Unable to sign in. Please check your details and try again.'));
+      return;
+    }
+    if (typeof result?.redirectTo !== 'string') throw new Error('The sign-in response was incomplete.');
+    const destination = new URL(result.redirectTo, window.location.origin);
+    if (destination.origin !== window.location.origin) throw new Error('The sign-in response destination was invalid.');
+    window.location.assign(destination.href);
+  } catch {
+    showLoginError('Unable to sign in right now. Check your connection and try again.');
+  } finally {
+    loginForm.dataset.submitting = 'false';
+    loginForm.removeAttribute('aria-busy');
+    if (submitButton) submitButton.disabled = false;
+  }
+});
+document.querySelector('[data-login-error-close]')?.addEventListener('click', () => loginDialog?.close());
+loginDialog?.addEventListener('close', () => loginForm?.querySelector('[name="email"]')?.focus());
 document.querySelectorAll('.main-nav a[href], .staff-nav a[href]').forEach(link => {
   const linkPath = new URL(link.href, window.location.origin).pathname.replace(/\/$/, '') || '/';
   const matches = linkPath === currentPath || (linkPath !== '/' && currentPath.startsWith(`${linkPath}/`));
@@ -111,6 +157,7 @@ document.querySelectorAll('.drink-form').forEach(form => {
 let submitting = false;
 window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
 document.addEventListener('submit', event => {
+  if (event.defaultPrevented) return;
   const form = event.target;
   if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) { event.preventDefault(); return; }
   submitting = true;

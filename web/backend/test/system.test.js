@@ -132,6 +132,24 @@ test('sign-in, registration, change, and reset forms expose accessible password 
       assert.match(response.text, new RegExp(`data-password-toggle[^>]*aria-controls="${id}"`));
     }
   }
+  assert.match(pages[0].response.text, /data-login-form/);
+  assert.match(pages[0].response.text, /data-login-error-dialog/);
+
+  const loginAgent = request.agent(app);
+  const loginPage = await loginAgent.get('/login');
+  for (const [email, password] of [
+    [`missing-${randomUUID()}@tests.local`, 'testing-password-123'],
+    ['admin@tests.local', 'wrong-password-123'],
+  ]) {
+    const response = await loginAgent.post('/login')
+      .set('X-Forwarded-For', '198.51.100.251')
+      .set('Accept', 'application/json')
+      .type('form')
+      .send({ email, password, _csrf: csrf(loginPage) });
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.location, undefined);
+    assert.deepEqual(response.body, { error: 'The email or password is incorrect.' });
+  }
 });
 
 test('landing best sellers auto-rotate and show only a drink name and price', async () => {
@@ -525,7 +543,9 @@ test('loyalty points are earned once after a signed-in customer order is paid', 
   await confirmPayment(order.id);
   const [[entry]] = await pool.execute("SELECT COUNT(*) AS count FROM tf_loyalty_ledger WHERE order_id=? AND entry_type='earned'", [order.id]);
   assert.equal(entry.count, 1);
-  assert.equal((await customer.agent.get('/account/rewards')).status, 200);
+  const rewards = await customer.agent.get('/account/rewards');
+  assert.equal(rewards.status, 200);
+  assert.match(rewards.text, /<svg class="loyalty-award-icon"/);
   assert.equal((await agents.admin.get('/account/rewards')).status, 403);
 });
 
@@ -547,6 +567,7 @@ test('customer reward redemption reserves 100 points, grants a free small drink,
   await post(customer.agent, '/cart/add', { variant_id: variant, quantity: 1, sugar: 50, ice: 'light', addon_ids: [] }, '/menu');
   let page = await customer.agent.get('/cart');
   assert.match(page.text, /Redeem 100 points for one free small drink/);
+  assert.match(page.text, /class="loyalty-award-icon"/);
   let key = page.text.match(/name="request_key" value="([^"]+)"/)[1];
   let total = page.text.match(/name="quoted_total_cents" value="(\d+)"/)[1];
   let checkout = await customer.agent.post('/checkout').type('form').send({
