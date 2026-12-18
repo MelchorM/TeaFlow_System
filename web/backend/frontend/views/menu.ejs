@@ -20,16 +20,7 @@
   <div class="product-photo"><a class="product-image-link" href="/drinks/<%= product.id %>" aria-label="View <%= product.name %> and customize"><% if (product.image) { %><img src="/<%= product.image %>" alt="<%= product.name %>" loading="lazy"><% } else { %><span class="photo-placeholder" aria-hidden="true">B</span><% } %></a><span class="photo-tag"><%= product.category %></span><% if(menuPopularNames.includes(product.name)) { %><span class="popular-tag">Popular</span><% } %><span class="availability-tag <%= available?'':'sold-out' %>"><%= available?'Available':'Sold out' %></span>
   <% if(user && user.role==='customer') { %><form class="favorite-form" method="post" action="/favorites/<%= product.id %>"><input type="hidden" name="_csrf" value="<%= csrf %>"><button class="favorite-toggle <%= favoriteIds.includes(product.id)?'is-favorite':'' %>" type="submit" aria-label="<%= favoriteIds.includes(product.id)?'Remove from':'Add to' %> favorites" title="<%= favoriteIds.includes(product.id)?'Remove from':'Add to' %> favorites"><%= favoriteIds.includes(product.id)?'♥':'♡' %></button></form><% } else if(!user) { %><a class="favorite-toggle" href="/login?returnTo=%2F" aria-label="Sign in to save favorites" title="Sign in to save favorites">♡</a><% } %></div>
   <div class="product-body"><div class="product-heading"><h3><%= product.name %></h3><span class="price"><%= money(Math.min(...product.variants.map(v=>v.price_cents))) %></span></div>
-  <% if (!available) { %><p class="unavailable">Temporarily unavailable</p><% } else { %>
-  <details class="customize"><summary>Size &amp; customize <span aria-hidden="true">+</span></summary>
-    <form action="/cart/add" method="post" class="drink-form">
-      <input type="hidden" name="_csrf" value="<%= csrf %>">
-      <div class="field-pair"><label>Size<select name="variant_id" class="form-select"><% for(const variant of product.variants) { %><option value="<%= variant.id %>" data-price="<%= variant.price_cents %>" <%= !variant.available?'disabled':'' %>><%= variant.size %> · <%= money(variant.price_cents) %></option><% } %></select></label><label>Quantity<input name="quantity" type="number" min="1" max="20" value="1" class="form-control" required></label></div>
-      <div class="field-pair"><label>Sugar<select name="sugar" class="form-select"><% for(const level of [0,25,50,75,100]) { %><option value="<%= level %>" <%= level===100?'selected':'' %>><%= level %>%</option><% } %></select></label><label>Ice<select name="ice" class="form-select"><option value="regular">Regular</option><option value="light">Light</option><option value="none">No ice</option></select></label></div>
-      <fieldset class="topping-options"><legend>Toppings <span>optional</span></legend><% for(const addon of addons.filter(a=>a.active && a.in_stock)) { %><label><input type="checkbox" name="addon_ids" value="<%= addon.id %>" data-price="<%= addon.price_cents %>"><span><%= addon.name %></span><small>+<%= money(addon.price_cents) %></small></label><% } %></fieldset>
-      <button type="submit" class="button full">Add to cart <span class="drink-total"><%= money(product.variants.find(v=>v.available).price_cents) %></span></button>
-    </form>
-  </details><% } %>
+  <% if (!available) { %><p class="unavailable">Temporarily unavailable</p><% } %>
   </div>
 </article>
 <% } %>
