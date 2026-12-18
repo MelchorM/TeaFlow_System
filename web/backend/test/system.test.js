@@ -155,6 +155,7 @@ test('sign-in, registration, change, and reset forms expose accessible password 
 test('landing best sellers auto-rotate and show only a drink name and price', async () => {
   const result = await request(app).get('/');
   assert.equal(result.status, 200);
+  assert.doesNotMatch(result.text, /class="landing-rating"/);
   assert.match(result.text, /Wintermelon/);
   assert.doesNotMatch(result.text, /Customize this drink|class="best-seller-category"|class="best-seller-rank"/);
   assert.doesNotMatch(result.text, /View full menu|See all drinks|Browse the menu/);
@@ -618,6 +619,7 @@ test('customers can privately submit and update feedback only for their own paid
   const form = await customer.agent.get(feedbackPath);
   assert.equal(form.status, 200);
   assert.match(form.text, /private to the shop/i);
+  assert.match(form.text, /rating is included anonymously/i);
   assert.equal((await otherCustomer.agent.get(feedbackPath)).status, 404);
   assert.equal((await post(otherCustomer.agent, feedbackPath, { rating: '5' }, '/my-orders')).status, 404);
   assert.equal((await post(customer.agent, feedbackPath, { rating: '6' }, '/my-orders')).status, 422);
@@ -649,6 +651,10 @@ test('customers can privately submit and update feedback only for their own paid
   assert.equal((await agents.cashier.get('/staff/feedback')).status, 200);
   assert.equal((await agents.kitchen.get('/staff/feedback')).status, 403);
   assert.equal((await customer.agent.get('/staff/feedback')).status, 403);
+  const landing = await request(app).get('/');
+  assert.match(landing.text, /4\.0 out of 5 stars/);
+  assert.match(landing.text, /Based on 1 customer rating/);
+  assert.doesNotMatch(landing.text, /Still enjoyed it\./);
 });
 
 test('server pricing ignores supplied item totals and records toppings', async () => {

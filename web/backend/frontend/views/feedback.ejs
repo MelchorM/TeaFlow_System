@@ -1,5 +1,5 @@
 <%- include('partials/header', {title}) %>
-<div class="page-heading"><p class="eyebrow">STAFF WORKSPACE</p><h1>Customer feedback</h1><p>Private feedback from paid website orders. Only the latest 100 entries are listed.</p></div>
+<div class="page-heading"><p class="eyebrow">STAFF WORKSPACE</p><h1>Customer feedback</h1><p>Anonymous average ratings appear on the landing page; written comments remain private to the shop. Only the latest 100 entries are listed.</p></div>
 <div class="feedback-summary">
   <section class="panel"><span class="muted">Total feedback</span><strong><%= summary.total_count %></strong></section>
   <section class="panel"><span class="muted">Average rating</span><strong><%= summary.average_rating===null?'N/A':`${summary.average_rating} / 5` %></strong></section>

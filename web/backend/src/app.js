@@ -460,12 +460,16 @@ export function createApp() {
       FROM tf_order_items i JOIN tf_orders o ON o.id=i.order_id
       WHERE o.paid_at>=UTC_TIMESTAMP()-INTERVAL 30 DAY
       GROUP BY i.product_name ORDER BY quantity DESC, i.product_name LIMIT 100`);
+    const [[ratingSummary]] = await pool.query(`SELECT COUNT(*) AS rating_count, ROUND(AVG(f.rating),1) AS average_rating
+      FROM tf_customer_feedback f JOIN tf_orders o ON o.id=f.order_id WHERE o.source='web'`);
     const findProduct = name => products.find(product => product.name === (name === 'Strawberrry' ? 'Strawberry' : name));
     const soldProducts = sales.map(row => findProduct(row.product_name)).filter(product => product?.active && product.variants.some(variant => variant.available));
     const availableProducts = products.filter(product => product.active && product.variants.some(variant => variant.available));
     const rankedProducts = [...soldProducts, ...availableProducts.filter(product => !soldProducts.includes(product))];
     const bestSellers = rankedProducts.map(product => ({ ...product, isBestSeller: soldProducts.includes(product), startingPrice: Math.min(...product.variants.filter(variant => variant.available).map(variant => variant.price_cents)) }));
-    res.render('landing', { title: 'BESTBREW | Sip something good', bestSellers, hasSales: soldProducts.length > 0 });
+    const ratingCount = Number(ratingSummary.rating_count);
+    const averageRating = ratingSummary.average_rating === null ? null : Number(ratingSummary.average_rating);
+    res.render('landing', { title: 'BESTBREW | Sip something good', bestSellers, hasSales: soldProducts.length > 0, ratingCount, averageRating });
   });
   app.get('/menu', async (req, res) => {
     const data = await catalog();

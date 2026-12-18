@@ -10,6 +10,12 @@
         <a class="landing-secondary" href="#how-it-works">How it works <span aria-hidden="true">↓</span></a>
       </div>
       <div class="landing-note"><span class="little-dot"></span> Pick up your order at BESTBREW</div>
+      <% if (ratingCount > 0 && averageRating !== null) { %>
+      <div class="landing-rating">
+        <span class="landing-rating-stars" role="img" aria-label="<%= averageRating.toFixed(1) %> out of 5 stars" style="--rating-fill:<%= averageRating * 20 %>%"><span aria-hidden="true">★★★★★</span><span class="landing-rating-stars-fill" aria-hidden="true">★★★★★</span></span>
+        <span class="landing-rating-copy"><strong><%= averageRating.toFixed(1) %> <span>/ 5</span></strong><small>Based on <%= ratingCount %> customer rating<%= ratingCount === 1 ? '' : 's' %></small></span>
+      </div>
+      <% } %>
     </div>
     <div class="landing-art" aria-label="BESTBREW milk tea, coffee, and fruit drinks">
       <div class="landing-orbit"></div>

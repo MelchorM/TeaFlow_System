@@ -1,5 +1,5 @@
 <%- include('partials/header', {title}) %>
-<div class="page-heading"><p class="eyebrow">CUSTOMER FEEDBACK</p><h1>How was your order?</h1><p>Order <strong><%= order.code %></strong>. Your feedback is private to the shop's admin and cashier.</p></div>
+<div class="page-heading"><p class="eyebrow">CUSTOMER FEEDBACK</p><h1>How was your order?</h1><p>Order <strong><%= order.code %></strong>. Your rating contributes anonymously to the overall score; written comments remain private to the shop's admin and cashier.</p></div>
 <section class="panel feedback-form-panel">
   <% if(feedback) { %><p class="notice">You have already shared feedback for this order. You can update it below.</p><% } %>
   <form method="post" action="/orders/<%= order.id %>/feedback" class="stack-form">
@@ -13,7 +13,7 @@
     <label>Comment (optional)
       <textarea class="form-control" name="comment_text" maxlength="1000" rows="5" placeholder="Tell us what went well or what we could improve."><%= feedback ? feedback.comment_text : '' %></textarea>
     </label>
-    <p class="feedback-private-note">Only the shop's admin and cashier can see this feedback.</p>
+    <p class="feedback-private-note">Your rating is included anonymously in the overall score on our home page. Your written comment remains visible only to the shop's admin and cashier.</p>
     <button class="button" type="submit"><%= feedback ? 'Update feedback' : 'Send feedback' %></button>
   </form>
 </section>

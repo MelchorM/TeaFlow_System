@@ -570,6 +570,13 @@ body:has(.menu-section) .hero { display: none; }
 .landing-secondary span { color: var(--orange); font-size: 17px; }
 .landing-secondary:hover { color: var(--orange); }
 .landing-note { display: flex; align-items: center; gap: 9px; margin-top: 23px; color: var(--muted); font-size: 11px; }
+.landing-rating { display: flex; width: fit-content; align-items: center; gap: 12px; padding: 10px 14px; margin-top: 16px; border: 1px solid #eadfd3; border-radius: 13px; background: #fffdfa; box-shadow: 0 7px 18px #49475508; }
+.landing-rating-stars { position: relative; display: inline-block; flex: 0 0 auto; color: #decdbb; font-size: 23px; letter-spacing: 1px; line-height: 1; }
+.landing-rating-stars > span { display: block; white-space: nowrap; }
+.landing-rating-stars .landing-rating-stars-fill { position: absolute; inset: 0 auto auto 0; width: var(--rating-fill); overflow: hidden; color: var(--orange); }
+.landing-rating-copy { display: grid; gap: 2px; }
+.landing-rating-copy strong { font-size: 13px; }
+.landing-rating-copy strong span, .landing-rating-copy small { color: var(--muted); font-size: 10px; font-weight: 500; }
 .landing-art { position: relative; display: grid; place-items: center; min-width: 0; min-height: 500px; isolation: isolate; }
 .landing-orbit { position: absolute; z-index: -1; width: min(88%, 470px); aspect-ratio: 1; border: 1px solid #e8d3be; border-radius: 50%; background: radial-gradient(circle, #fffaf4 0 51%, #f9eadb 51.3% 69%, #f4e2d0 69.3% 69.7%, transparent 70%); box-shadow: 0 26px 60px #78563714; }
 .landing-drinks { position: relative; z-index: 1; width: min(100%, 560px); max-height: min(70vh, 630px); object-fit: contain; animation: hero-composition-float 6.5s ease-in-out infinite; filter: drop-shadow(0 18px 20px #7042211c); }
