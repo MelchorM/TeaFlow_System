@@ -548,6 +548,7 @@ test('loyalty points are earned once after a signed-in customer order is paid', 
   assert.equal(rewards.status, 200);
   assert.match(rewards.text, /href="\/account\/rewards" class="nav-item"><svg aria-hidden="true" focusable="false"/);
   assert.match(rewards.text, /<svg class="loyalty-award-icon"/);
+  assert.doesNotMatch(rewards.text, /more points until your next free small drink/i);
   assert.equal((await agents.admin.get('/account/rewards')).status, 403);
 });
 
