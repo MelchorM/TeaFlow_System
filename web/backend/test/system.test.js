@@ -318,6 +318,10 @@ test('cashier shifts reconcile cash and GCash sales from staff and terminal paym
     .set('X-Device-Key', config.cashierKey).send({ payment_method: 'cash' });
   assert.equal(rejectedPayment.status, 409);
 
+  const ordersWithoutShift = await agents.cashier.get('/staff/orders');
+  assert.match(ordersWithoutShift.text, /class="button secondary" href="\/staff\/shifts">Open cashier shift/);
+  assert.match(ordersWithoutShift.text, /href="\/staff\/shifts">Open shift to confirm payment/);
+
   const openNew = await post(agents.admin, '/staff/shifts/open', { opening_cash: '100.50' }, '/staff/shifts');
   assert.equal(openNew.status, 302);
   const [[nextShift]] = await pool.query('SELECT id,opened_by,opening_cash_cents FROM tf_cashier_shifts WHERE closed_at IS NULL');
