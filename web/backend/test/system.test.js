@@ -288,6 +288,8 @@ test('admins can create, update, reset, and deactivate staff accounts', async ()
   const [[account]] = await pool.execute('SELECT id,role,active FROM tf_users WHERE email=?', [email]);
   assert.equal(account.role, 'cashier');
   assert.equal(account.active, 1);
+  const forbiddenDelete = await post(agents.cashier, `/staff/accounts/${account.id}/delete`, {}, '/staff/orders');
+  assert.equal(forbiddenDelete.status, 403);
 
   const staff = request.agent(app);
   const loginPage = await staff.get('/login');
@@ -334,12 +336,29 @@ test('admins can create, update, reset, and deactivate staff accounts', async ()
   const inactiveLoginPage = await request(app).get('/login');
   const inactiveLogin = await request(app).post('/login').type('form').send({ email: updatedEmail, password: temporaryPassword, _csrf: csrf(inactiveLoginPage) });
   assert.equal(inactiveLogin.status, 401);
+  const deleted = await post(agents.admin, `/staff/accounts/${account.id}/delete`, {}, '/staff/accounts');
+  assert.equal(deleted.status, 302);
+  const [[deletedAccount]] = await pool.execute('SELECT id FROM tf_users WHERE id=?', [account.id]);
+  assert.equal(deletedAccount, undefined);
 
   const [[admin]] = await pool.execute("SELECT id FROM tf_users WHERE email='admin@tests.local'");
   const selfEdit = await post(agents.admin, `/staff/accounts/${admin.id}`, {
     name: 'Changed Admin', email: 'changed-admin@tests.local', role: 'cashier', active: '1',
   }, '/staff/accounts');
   assert.equal(selfEdit.status, 403);
+  const selfDelete = await post(agents.admin, `/staff/accounts/${admin.id}/delete`, {}, '/staff/accounts');
+  assert.equal(selfDelete.status, 403);
+
+  const protectedEmail = `staff-history-${randomUUID()}@tests.local`;
+  const [protectedInsert] = await pool.execute('INSERT INTO tf_users (name,email,password_hash,role) VALUES (?,?,?,?)',
+    ['Staff With History', protectedEmail, await passwordHash('testing-password-123'), 'cashier']);
+  await pool.execute('INSERT INTO tf_stock_movements (ingredient_id,user_id,delta_milli,reason) VALUES (?,?,0,?)',
+    [ingredientId, protectedInsert.insertId, 'Deletion guard test']);
+  const protectedDelete = await post(agents.admin, `/staff/accounts/${protectedInsert.insertId}/delete`, {}, '/staff/accounts');
+  assert.equal(protectedDelete.status, 409);
+  assert.match(protectedDelete.text, /cannot be permanently deleted/i);
+  const [[protectedAccount]] = await pool.execute('SELECT id FROM tf_users WHERE id=?', [protectedInsert.insertId]);
+  assert.equal(protectedAccount.id, protectedInsert.insertId);
 });
 
 test('admin and cashier overview shows 7-day and 30-day sales reports', async () => {

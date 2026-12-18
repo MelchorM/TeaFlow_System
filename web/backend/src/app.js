@@ -680,6 +680,33 @@ export function createApp() {
     flash(req, `Temporary password generated: ${temporaryPassword}. Share it securely and ask the staff member to change it after signing in.`);
     res.redirect('/staff/accounts');
   });
+  app.post('/staff/accounts/:id/delete', roles('admin'), async (req, res) => {
+    const accountId = id(req.params.id);
+    requireValue(accountId !== Number(req.user.id), 'You cannot delete your own account.', 403);
+    await transaction(async db => {
+      const [activeAdmins] = await db.execute("SELECT id FROM tf_users WHERE role='admin' AND active=TRUE ORDER BY id FOR UPDATE");
+      const [[actor]] = await db.execute("SELECT id FROM tf_users WHERE id=? AND role='admin' AND active=TRUE FOR UPDATE", [req.user.id]);
+      requireValue(actor, 'Your admin access is no longer active.', 403);
+      const [[account]] = await db.execute('SELECT id,role,active FROM tf_users WHERE id=? FOR UPDATE', [accountId]);
+      requireValue(account && staffRoles.includes(account.role), 'Staff account not found.', 404);
+      if (account.role === 'admin' && account.active) {
+        requireValue(activeAdmins.length > 1, 'At least one active admin account must remain.', 409);
+      }
+      const [[references]] = await db.execute(`SELECT
+        EXISTS(SELECT 1 FROM tf_orders WHERE customer_id=? OR paid_by=? OR actor=?) OR
+        EXISTS(SELECT 1 FROM tf_stock_movements WHERE user_id=?) OR
+        EXISTS(SELECT 1 FROM tf_user_favorites WHERE user_id=?) OR
+        EXISTS(SELECT 1 FROM tf_loyalty_ledger WHERE user_id=?) OR
+        EXISTS(SELECT 1 FROM tf_customer_feedback WHERE user_id=?) AS has_references`,
+      [accountId, accountId, `user:${accountId}`, accountId, accountId, accountId, accountId]);
+      requireValue(Number(references.has_references) === 0,
+        'This account has order, stock, or other history and cannot be permanently deleted. Deactivate it instead.', 409);
+      await revokeUserSessions(db, accountId);
+      await db.execute('DELETE FROM tf_users WHERE id=?', [accountId]);
+    });
+    flash(req, 'Staff account permanently deleted.');
+    res.redirect('/staff/accounts');
+  });
   app.get('/staff/overview/export.csv', roles('admin', 'cashier'), async (req, res) => {
     const filters = dashboardFilters(req.query);
     const { report, operations, inventory } = await overviewReport(filters);

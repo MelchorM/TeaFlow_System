@@ -14,7 +14,7 @@
 </section>
 
 <section class="management-section">
-  <div class="section-heading"><div><p class="eyebrow">TEAM ACCESS</p><h2>Manage existing staff</h2></div><span class="muted"><%= accounts.length %> account<%= accounts.length === 1 ? '' : 's' %></span></div>
+  <div class="section-heading"><div><p class="eyebrow">TEAM ACCESS</p><h2>Manage existing staff</h2><p class="muted">Permanently delete accounts only when they have no order, stock, or other history. Otherwise, deactivate them.</p></div><span class="muted"><%= accounts.length %> account<%= accounts.length === 1 ? '' : 's' %></span></div>
   <% if (accounts.length) { %>
     <div class="staff-account-list">
       <% for (const account of accounts) { %>
@@ -49,6 +49,10 @@
             <form action="/staff/accounts/<%= account.id %>/reset-password" method="post" class="staff-account-reset">
               <input type="hidden" name="_csrf" value="<%= csrf %>">
               <button class="button secondary" type="submit">Generate temporary password</button>
+            </form>
+            <form action="/staff/accounts/<%= account.id %>/delete" method="post" class="staff-account-reset" data-confirm="Permanently delete this staff account? This cannot be undone.">
+              <input type="hidden" name="_csrf" value="<%= csrf %>">
+              <button class="text-button danger" type="submit">Permanently delete account</button>
             </form>
           <% } %>
         </article>
