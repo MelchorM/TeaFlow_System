@@ -14,7 +14,7 @@ export async function deviceLogin(req, res) {
   const { email, password } = req.body;
   requireValue(typeof email === 'string' && email.trim().length > 0 && email.length <= 190
     && typeof password === 'string' && password.length > 0 && password.length <= 128, 'Enter your email and password.');
-  const [[user]] = await pool.execute('SELECT * FROM tf_users WHERE email=?', [email.trim().toLowerCase()]);
+  const [[user]] = await pool.execute('SELECT * FROM tf_users WHERE email=? AND active=TRUE', [email.trim().toLowerCase()]);
   requireValue(user && await verifyPassword(password, user.password_hash), 'The email or password is incorrect.', 401);
   requireValue(['admin', 'cashier'].includes(user.role), 'This cashier terminal requires an admin or cashier account.', 403);
   const token = randomBytes(32).toString('hex');
@@ -34,7 +34,7 @@ export async function optionalDeviceOperator(req, res, next) {
   const [[row]] = await pool.execute('SELECT data FROM tf_sessions WHERE session_id=? AND expires>?', [sessionId(token), Date.now()]);
   const data = row && JSON.parse(row.data);
   requireValue(data && equalSecret(data.deviceKey, digest(req.get('X-Device-Key'))), 'Your terminal session expired. Sign in again.', 401);
-  const [[user]] = await pool.execute('SELECT id,name,email,role FROM tf_users WHERE id=?', [data.userId]);
+  const [[user]] = await pool.execute('SELECT id,name,email,role FROM tf_users WHERE id=? AND active=TRUE', [data.userId]);
   requireValue(user && ['admin', 'cashier'].includes(user.role), 'This account no longer has cashier access.', 403);
   req.operator = user;
   next();

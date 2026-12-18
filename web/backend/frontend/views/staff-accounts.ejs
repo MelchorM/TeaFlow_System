@@ -1,0 +1,61 @@
+<%- include('partials/header',{title}) %>
+<div class="page-heading"><p class="eyebrow">ADMINISTRATION</p><h1>Staff accounts</h1><p>Create staff logins, update their access, or deactivate accounts. Customer accounts are not shown here.</p></div>
+
+<section class="panel management-section">
+  <h2>Create a staff account</h2>
+  <p class="muted">A one-time temporary password will appear after the account is created. Share it securely; the staff member can change it from their account.</p>
+  <form action="/staff/accounts" method="post" class="staff-account-create">
+    <input type="hidden" name="_csrf" value="<%= csrf %>">
+    <label>Name<input class="form-control" name="name" maxlength="80" autocomplete="name" required></label>
+    <label>Email<input class="form-control" type="email" name="email" maxlength="190" autocomplete="email" required></label>
+    <label>Role<select class="form-select" name="role" required><option value="cashier">Cashier</option><option value="kitchen">Kitchen</option><option value="admin">Admin</option></select></label>
+    <button class="button" type="submit">Create account</button>
+  </form>
+</section>
+
+<section class="management-section">
+  <div class="section-heading"><div><p class="eyebrow">TEAM ACCESS</p><h2>Manage existing staff</h2></div><span class="muted"><%= accounts.length %> account<%= accounts.length === 1 ? '' : 's' %></span></div>
+  <% if (accounts.length) { %>
+    <div class="staff-account-list">
+      <% for (const account of accounts) { %>
+        <article class="panel staff-account-card">
+          <div class="staff-account-card-heading">
+            <h3><%= account.name %></h3>
+            <span class="staff-account-status <%= account.active ? '' : 'inactive' %>"><%= account.active ? 'Active' : 'Inactive' %></span>
+          </div>
+          <p class="muted"><%= account.email %> · <%= account.role %></p>
+          <% if (Number(account.id) === Number(user.id)) { %>
+            <p class="muted">This is your signed-in admin account. Manage your password from Change password.</p>
+          <% } else { %>
+            <form action="/staff/accounts/<%= account.id %>" method="post" class="stack-form">
+              <input type="hidden" name="_csrf" value="<%= csrf %>">
+              <div class="field-pair">
+                <label>Name<input class="form-control" name="name" value="<%= account.name %>" maxlength="80" autocomplete="name" required></label>
+                <label>Email<input class="form-control" type="email" name="email" value="<%= account.email %>" maxlength="190" autocomplete="email" required></label>
+              </div>
+              <div class="field-pair">
+                <label>Role<select class="form-select" name="role" required>
+                  <option value="admin" <%= account.role === 'admin' ? 'selected' : '' %>>Admin</option>
+                  <option value="cashier" <%= account.role === 'cashier' ? 'selected' : '' %>>Cashier</option>
+                  <option value="kitchen" <%= account.role === 'kitchen' ? 'selected' : '' %>>Kitchen</option>
+                </select></label>
+                <label>Account status<select class="form-select" name="active" required>
+                  <option value="1" <%= account.active ? 'selected' : '' %>>Active — can sign in</option>
+                  <option value="0" <%= account.active ? '' : 'selected' %>>Inactive — sign-in blocked</option>
+                </select></label>
+              </div>
+              <button class="button secondary" type="submit">Save account</button>
+            </form>
+            <form action="/staff/accounts/<%= account.id %>/reset-password" method="post" class="staff-account-reset">
+              <input type="hidden" name="_csrf" value="<%= csrf %>">
+              <button class="button secondary" type="submit">Generate temporary password</button>
+            </form>
+          <% } %>
+        </article>
+      <% } %>
+    </div>
+  <% } else { %>
+    <p class="muted">No staff accounts are set up yet.</p>
+  <% } %>
+</section>
+<%- include('partials/footer') %>

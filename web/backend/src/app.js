@@ -263,8 +263,9 @@ export function createApp() {
     cookie: { httpOnly: true, sameSite: 'lax', secure: 'auto', maxAge: 8 * 3600 * 1000 } }));
   app.use(async (req, res, next) => {
     if (req.session.userId) {
-      const [[user]] = await pool.execute('SELECT id,name,email,role FROM tf_users WHERE id=?', [req.session.userId]);
-      req.user = user;
+      const [[user]] = await pool.execute('SELECT id,name,email,role FROM tf_users WHERE id=? AND active=TRUE', [req.session.userId]);
+      if (user) req.user = user;
+      else delete req.session.userId;
     }
     req.session.csrf ||= randomBytes(32).toString('hex');
     Object.assign(res.locals, { user: req.user, csrf: req.session.csrf, flash: req.session.flash,
@@ -303,6 +304,20 @@ export function createApp() {
     next();
   };
   const flash = (req, message) => { req.session.flash = { type: 'success', message }; };
+  const staffRoles = ['admin', 'cashier', 'kitchen'];
+  const staffAccountDetails = body => {
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const role = body.role;
+    requireValue(name.length > 0 && name.length <= 80, 'Enter a staff name (up to 80 characters).');
+    requireValue(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 190, 'Enter a valid staff email.');
+    requireValue(staffRoles.includes(role), 'Choose an admin, cashier, or kitchen role.');
+    return { name, email, role };
+  };
+  const revokeUserSessions = async (db, userId) => {
+    await db.execute(`DELETE FROM tf_sessions WHERE JSON_VALID(data)
+      AND CAST(JSON_UNQUOTE(JSON_EXTRACT(data,'$.userId')) AS UNSIGNED)=?`, [userId]);
+  };
   const authRate = rateLimit({ windowMs: 60000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false });
   const passwordChangeRate = rateLimit({ windowMs: 60000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false });
   const recoveryRequestRate = rateLimit({ windowMs: 15 * 60000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false,
@@ -318,7 +333,7 @@ export function createApp() {
       && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(req.body.email), 'Enter a valid email.');
     if (!emailDeliveryConfigured()) throw new AppError('Password recovery email is not configured yet. Please contact BESTBREW staff.', 503);
     const email = req.body.email.trim().toLowerCase();
-    const [[user]] = await pool.execute('SELECT id FROM tf_users WHERE email=?', [email]);
+    const [[user]] = await pool.execute('SELECT id FROM tf_users WHERE email=? AND active=TRUE', [email]);
     if (user) {
       const [[recent]] = await pool.execute('SELECT last_sent_at FROM tf_password_resets WHERE email=?', [email]);
       const canSend = !recent || Date.now() - new Date(recent.last_sent_at).getTime() >= 60000;
@@ -413,7 +428,7 @@ export function createApp() {
   });
   app.post('/login', authRate, async (req, res) => {
     requireValue(typeof req.body.email === 'string' && req.body.email.length <= 190 && typeof req.body.password === 'string' && req.body.password.length <= 128, 'Enter your email and password.');
-    const [[user]] = await pool.execute('SELECT * FROM tf_users WHERE email=?', [req.body.email.trim().toLowerCase()]);
+    const [[user]] = await pool.execute('SELECT * FROM tf_users WHERE email=? AND active=TRUE', [req.body.email.trim().toLowerCase()]);
     requireValue(user && await verifyPassword(req.body.password, user.password_hash), 'The email or password is incorrect.', 401);
     const cart = req.session.cart || [];
     await regenerate(req.session);
@@ -614,6 +629,57 @@ export function createApp() {
   });
 
   app.get('/staff', roles('admin', 'cashier', 'kitchen'), (req, res) => res.redirect(req.user.role === 'kitchen' ? '/staff/kitchen' : '/staff/overview'));
+  app.get('/staff/accounts', roles('admin'), async (req, res) => {
+    const [accounts] = await pool.query(`SELECT id,name,email,role,active,created_at FROM tf_users
+      WHERE role IN ('admin','cashier','kitchen') ORDER BY role,name,email`);
+    res.set('Cache-Control', 'no-store').render('staff-accounts', { title: 'Staff accounts', accounts });
+  });
+  app.post('/staff/accounts', roles('admin'), async (req, res) => {
+    const { name, email, role } = staffAccountDetails(req.body);
+    const temporaryPassword = randomBytes(18).toString('base64url');
+    await pool.execute('INSERT INTO tf_users (name,email,password_hash,role,active) VALUES (?,?,?,?,TRUE)',
+      [name, email, await passwordHash(temporaryPassword), role]);
+    flash(req, `Staff account created. Temporary password: ${temporaryPassword}. Share it securely and ask the staff member to change it after signing in.`);
+    res.redirect('/staff/accounts');
+  });
+  app.post('/staff/accounts/:id', roles('admin'), async (req, res) => {
+    const accountId = id(req.params.id);
+    requireValue(accountId !== Number(req.user.id), 'Your own account cannot be changed here.', 403);
+    const { name, email, role } = staffAccountDetails(req.body);
+    requireValue(req.body.active === '0' || req.body.active === '1', 'Choose an account status.');
+    const active = req.body.active === '1';
+    await transaction(async db => {
+      const [activeAdmins] = await db.execute("SELECT id FROM tf_users WHERE role='admin' AND active=TRUE ORDER BY id FOR UPDATE");
+      const [[actor]] = await db.execute("SELECT id FROM tf_users WHERE id=? AND role='admin' AND active=TRUE FOR UPDATE", [req.user.id]);
+      requireValue(actor, 'Your admin access is no longer active.', 403);
+      const [[account]] = await db.execute('SELECT id,role,active FROM tf_users WHERE id=? FOR UPDATE', [accountId]);
+      requireValue(account && staffRoles.includes(account.role), 'Staff account not found.', 404);
+      if (account.role === 'admin' && account.active && (!active || role !== 'admin')) {
+        requireValue(activeAdmins.length > 1, 'At least one active admin account must remain.', 409);
+      }
+      await db.execute('UPDATE tf_users SET name=?,email=?,role=?,active=? WHERE id=?',
+        [name, email, role, active, accountId]);
+      if (!active || role !== account.role) await revokeUserSessions(db, accountId);
+      if (!active) await db.execute('DELETE FROM tf_password_resets WHERE user_id=?', [accountId]);
+    });
+    flash(req, active ? 'Staff account updated.' : 'Staff account deactivated and signed out.');
+    res.redirect('/staff/accounts');
+  });
+  app.post('/staff/accounts/:id/reset-password', roles('admin'), async (req, res) => {
+    const accountId = id(req.params.id);
+    requireValue(accountId !== Number(req.user.id), 'You cannot reset your own password here.', 403);
+    const [[account]] = await pool.execute('SELECT id,role FROM tf_users WHERE id=?', [accountId]);
+    requireValue(account && staffRoles.includes(account.role), 'Staff account not found.', 404);
+    const temporaryPassword = randomBytes(18).toString('base64url');
+    const nextPasswordHash = await passwordHash(temporaryPassword);
+    await transaction(async db => {
+      await db.execute('UPDATE tf_users SET password_hash=? WHERE id=?', [nextPasswordHash, accountId]);
+      await db.execute('DELETE FROM tf_password_resets WHERE user_id=?', [accountId]);
+      await revokeUserSessions(db, accountId);
+    });
+    flash(req, `Temporary password generated: ${temporaryPassword}. Share it securely and ask the staff member to change it after signing in.`);
+    res.redirect('/staff/accounts');
+  });
   app.get('/staff/overview/export.csv', roles('admin', 'cashier'), async (req, res) => {
     const filters = dashboardFilters(req.query);
     const { report, operations, inventory } = await overviewReport(filters);

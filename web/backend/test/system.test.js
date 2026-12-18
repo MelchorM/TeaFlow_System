@@ -265,10 +265,81 @@ test('overview kitchen timing and inventory runway use recorded operational data
 });
 
 test('all staff pages render for the owner', async () => {
-  for (const route of ['/staff/overview', '/staff/orders', '/staff/kitchen', '/staff/inventory', '/staff/products', '/staff/devices']) {
+  for (const route of ['/staff/overview', '/staff/orders', '/staff/kitchen', '/staff/inventory', '/staff/products', '/staff/devices', '/staff/accounts']) {
     const result = await agents.admin.get(route);
     assert.equal(result.status, 200, route);
   }
+});
+
+test('admins can create, update, reset, and deactivate staff accounts', async () => {
+  assert.equal((await agents.cashier.get('/staff/accounts')).status, 403);
+  assert.equal((await agents.customer.get('/staff/accounts')).status, 403);
+  const page = await agents.admin.get('/staff/accounts');
+  assert.match(page.text, /Staff accounts/);
+  assert.match(page.text, /href="\/staff\/accounts"/);
+
+  const email = `managed-${randomUUID()}@tests.local`;
+  const created = await post(agents.admin, '/staff/accounts', { name: 'Managed Cashier', email, role: 'cashier' }, '/staff/accounts');
+  assert.equal(created.status, 302);
+  const accountPage = await agents.admin.get('/staff/accounts');
+  const initialPassword = accountPage.text.match(/Temporary password: ([A-Za-z0-9_-]+)\./)?.[1];
+  assert.ok(initialPassword, 'A one-time temporary password is shown after account creation');
+  assert.doesNotMatch((await agents.admin.get('/staff/accounts')).text, new RegExp(initialPassword));
+  const [[account]] = await pool.execute('SELECT id,role,active FROM tf_users WHERE email=?', [email]);
+  assert.equal(account.role, 'cashier');
+  assert.equal(account.active, 1);
+
+  const staff = request.agent(app);
+  const loginPage = await staff.get('/login');
+  const login = await staff.post('/login').type('form').send({ email, password: initialPassword, _csrf: csrf(loginPage) });
+  assert.equal(login.status, 302);
+  assert.equal(login.headers.location, '/staff/orders');
+  const deviceLogin = await request(app).post('/api/iot/auth/login').set('X-Device-Key', config.cashierKey).send({ email, password: initialPassword });
+  assert.equal(deviceLogin.status, 200);
+
+  const updatedEmail = `managed-kitchen-${randomUUID()}@tests.local`;
+  const updated = await post(agents.admin, `/staff/accounts/${account.id}`, {
+    name: 'Managed Kitchen', email: updatedEmail, role: 'kitchen', active: '1',
+  }, '/staff/accounts');
+  assert.equal(updated.status, 302);
+  assert.equal((await staff.get('/staff/orders')).headers.location, '/login');
+  const deviceState = await request(app).get('/api/iot/state').set('X-Device-Key', config.cashierKey).set('X-Operator-Token', deviceLogin.body.token);
+  assert.equal(deviceState.status, 401);
+  const [[updatedAccount]] = await pool.execute('SELECT name,role,active FROM tf_users WHERE id=?', [account.id]);
+  assert.equal(updatedAccount.name, 'Managed Kitchen');
+  assert.equal(updatedAccount.role, 'kitchen');
+  assert.equal(updatedAccount.active, 1);
+
+  const reset = await post(agents.admin, `/staff/accounts/${account.id}/reset-password`, {}, '/staff/accounts');
+  assert.equal(reset.status, 302);
+  const resetPage = await agents.admin.get('/staff/accounts');
+  const temporaryPassword = resetPage.text.match(/Temporary password generated: ([A-Za-z0-9_-]+)\./)?.[1];
+  assert.ok(temporaryPassword, 'A one-time password is shown after reset');
+  const invalidLoginPage = await request(app).get('/login');
+  const oldPasswordLogin = await request(app).post('/login').type('form').send({ email: updatedEmail, password: initialPassword, _csrf: csrf(invalidLoginPage) });
+  assert.equal(oldPasswordLogin.status, 401);
+  const replacement = request.agent(app);
+  const replacementLoginPage = await replacement.get('/login');
+  const replacementLogin = await replacement.post('/login').type('form').send({ email: updatedEmail, password: temporaryPassword, _csrf: csrf(replacementLoginPage) });
+  assert.equal(replacementLogin.status, 302);
+  assert.equal(replacementLogin.headers.location, '/staff/kitchen');
+
+  const deactivated = await post(agents.admin, `/staff/accounts/${account.id}`, {
+    name: 'Managed Kitchen', email: updatedEmail, role: 'kitchen', active: '0',
+  }, '/staff/accounts');
+  assert.equal(deactivated.status, 302);
+  assert.equal((await replacement.get('/staff/kitchen')).headers.location, '/login');
+  const [[inactiveAccount]] = await pool.execute('SELECT active FROM tf_users WHERE id=?', [account.id]);
+  assert.equal(inactiveAccount.active, 0);
+  const inactiveLoginPage = await request(app).get('/login');
+  const inactiveLogin = await request(app).post('/login').type('form').send({ email: updatedEmail, password: temporaryPassword, _csrf: csrf(inactiveLoginPage) });
+  assert.equal(inactiveLogin.status, 401);
+
+  const [[admin]] = await pool.execute("SELECT id FROM tf_users WHERE email='admin@tests.local'");
+  const selfEdit = await post(agents.admin, `/staff/accounts/${admin.id}`, {
+    name: 'Changed Admin', email: 'changed-admin@tests.local', role: 'cashier', active: '1',
+  }, '/staff/accounts');
+  assert.equal(selfEdit.status, 403);
 });
 
 test('admin and cashier overview shows 7-day and 30-day sales reports', async () => {

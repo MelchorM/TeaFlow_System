@@ -340,6 +340,16 @@ h3 { margin: 0 0 10px; font-size: 16px; line-height: 1.35; font-weight: 680; }
 .stock-number { margin: 12px 0 19px; font-size: 29px; font-weight: 750; letter-spacing: -.6px; }
 .stock-number small { color: var(--muted); font-size: 11px; font-weight: 450; letter-spacing: 0; }
 .management-section { margin: 25px 0; }
+.staff-account-create, .staff-account-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.staff-account-create { align-items: end; }
+.staff-account-create label { display: block; min-width: 0; color: #40534a; font-size: 11px; font-weight: 650; }
+.staff-account-create .form-control, .staff-account-create .form-select { margin-top: 6px; }
+.staff-account-card { display: grid; gap: 14px; }
+.staff-account-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.staff-account-card-heading h3 { margin: 0; overflow-wrap: anywhere; }
+.staff-account-status { padding: 5px 9px; border-radius: 999px; background: #eaf2e6; color: #47744f; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.staff-account-status.inactive { background: #f7e9e4; color: #a7523e; }
+.staff-account-reset { padding-top: 13px; border-top: 1px solid var(--line); }
 .management-search { display: grid; max-width: 420px; gap: 6px; margin: 14px 0; color: var(--muted); font-size: 11px; font-weight: 650; }
 .management-section h2 { font-size: 26px; }
 .table { --bs-table-bg: transparent; width: 100%; font-size: 11px; }
@@ -442,6 +452,7 @@ button, a, input, select, summary { -webkit-tap-highlight-color: transparent; }
   .hero { gap: 30px; }
 }
 @media (max-width: 750px) {
+  .staff-account-create, .staff-account-list { grid-template-columns: 1fr; }
   .shell { padding-right: 20px; padding-left: 20px; }
   .topbar { position: relative; }
   .topbar-inner { min-height: 72px; flex-wrap: wrap; gap: 11px; padding-top: 12px; padding-bottom: 12px; }

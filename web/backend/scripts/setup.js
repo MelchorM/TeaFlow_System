@@ -22,6 +22,8 @@ try {
   await db.query(`USE \`${config.database}\``);
   const schema = await fs.readFile(path.join(webRoot, 'src/schema.sql'), 'utf8');
   for (const statement of schema.split(';').map(s => s.trim()).filter(Boolean)) await db.query(statement);
+  const [userActiveColumns] = await db.query("SHOW COLUMNS FROM tf_users LIKE 'active'");
+  if (!userActiveColumns.length) await db.query('ALTER TABLE tf_users ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE AFTER role');
   const [recipeColumns] = await db.query("SHOW COLUMNS FROM tf_recipes LIKE 'option_basis'");
   if (!recipeColumns.length) await db.query("ALTER TABLE tf_recipes ADD COLUMN option_basis ENUM('fixed','sugar','ice') NOT NULL DEFAULT 'fixed'");
   const [orderVariantColumns] = await db.query("SHOW COLUMNS FROM tf_order_items LIKE 'variant_id'");
